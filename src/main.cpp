@@ -129,13 +129,13 @@ details summary{cursor:pointer;font-weight:650} .dangerText{color:#fca5a5}
 <div class="row"><label for="source">Источник команд</label><select id="source" onchange="setSource(this.value)"><option value="rc">Радиопульт SBUS</option><option value="wifi">Телефон Wi-Fi</option></select></div>
 <div class="axis"><label><span>Газ</span><b id="throttleVal">0%</b></label><input id="throttle" type="range" min="-100" max="100" value="0" oninput="setAxis('throttle',this.value)"></div>
 <div class="axis"><label><span>Поворот</span><b id="steerVal">0%</b></label><input id="steer" type="range" min="-100" max="100" value="0" oninput="setAxis('steer',this.value)"></div>
-<div class="holdrow"><button class="hold" onpointerdown="hold('brush',-1)" onpointerup="release('brush')" onpointerleave="release('brush)" onpointercancel="release('brush')">Щётка ◀</button><button class="hold" onpointerdown="hold('brush',1)" onpointerup="release('brush')" onpointerleave="release('brush')" onpointercancel="release('brush')">Щётка ▶</button></div>
+<div class="holdrow"><button class="hold" onpointerdown="hold('brush',-1)" onpointerup="release('brush')" onpointerleave="release('brush')"  onpointercancel="release('brush')">Щётка ◀</button><button class="hold" onpointerdown="hold('brush',1)" onpointerup="release('brush')" onpointerleave="release('brush')" onpointercancel="release('brush')">Щётка ▶</button></div>
 <div class="holdrow" style="margin-top:9px"><button class="hold" onpointerdown="hold('actuator',-1)" onpointerup="release('actuator')" onpointerleave="release('actuator')" onpointercancel="release('actuator')">Актуатор ▼</button><button class="hold" onpointerdown="hold('actuator',1)" onpointerup="release('actuator')" onpointerleave="release('actuator')" onpointercancel="release('actuator')">Актуатор ▲</button></div>
 <div class="small" style="margin-top:8px">Удерживай кнопку для движения. Актуатор ограничен 10 секундами.</div>
 <div class="grid" style="margin-top:12px"><button id="powerBtn" class="good" onclick="togglePower()">Включить питание</button><button class="danger" onclick="stopAll()">АВАРИЙНЫЙ STOP</button></div>
 </div>
 <div class="card"><h2>Запись и воспроизведение</h2><div class="row"><input id="routeName" placeholder="Название маршрута" style="flex:1;min-width:0"><button class="danger" onclick="startRecord()">● REC</button></div>
-<div class="row" style="margin-top:9px"><span class="small" id="recState">Запись не ведётся</span><button onclick="stopRecord()">■ Завершить запись</button></div>
+<div class="row" style="margin-top:9px"><span class="small" id="recState">Запись не ведётся</span><button onclick="stopRecord()">■ Завершить запись</button><button onclick="stopPlay()">Стоп PLAY</button></div>
 <div id="records" style="margin-top:8px"><div class="small">Загрузка записей…</div></div>
 <div class="small" style="margin-top:8px">Записываются четыре итоговых PWM-канала с шагом 20 мс. Воспроизведение требует включённого питания и активной связи с оператором.</div></div>
 <div class="card"><details><summary>Настройки</summary><div style="margin-top:12px">
@@ -143,7 +143,7 @@ details summary{cursor:pointer;font-weight:650} .dangerText{color:#fca5a5}
 <div class="axis"><label><span>Нейтральная зона ходовых</span><b id="deadVal">50 мкс</b></label><input id="deadzone" type="range" min="0" max="150" step="5" value="50" oninput="deadVal.textContent=this.value+' мкс'" onchange="saveSettings()"></div>
 <div class="axis"><label><span>Чувствительность руля</span><b id="sensVal">100%</b></label><input id="sensitivity" type="range" min="25" max="200" step="5" value="100" oninput="sensVal.textContent=this.value+'%'" onchange="saveSettings()"></div>
 <div class="small">MIX TX передаёт CH1/CH2 напрямую на левую/правую гусеницу. MIX ESP использует CH1 как газ и CH2 как поворот.</div>
-<div id="invertList"></div><button class="full primary" style="margin-top:10px" onclick="saveSettings()">Сохранить настройки</button>
+<div id="invertList" style="margin-top:10px"><label><input class="invert" type="checkbox"> Инверсия левой гусеницы</label><br><label><input class="invert" type="checkbox"> Инверсия правой гусеницы</label><br><label><input class="invert" type="checkbox"> Инверсия актуатора</label><br><label><input class="invert" type="checkbox"> Инверсия щётки</label></div><button class="full primary" style="margin-top:10px" onclick="saveSettings()">Сохранить настройки</button>
 </div></details></div>
 <div class="card"><h2>Диагностика</h2><div class="small" id="diag">Ожидание данных…</div><div id="channels" class="small" style="margin-top:8px"></div><div id="outputs" class="small" style="margin-top:8px"></div></div>
 <script>
@@ -156,11 +156,11 @@ function setSource(v){source=v;post('/api/source',{source:v}).catch(()=>{})}
 function togglePower(){post('/api/power',{enabled:!power}).then(update).catch(()=>alert('Нет ответа ESP32'))}
 function stopAll(){cmd={throttle:0,steer:0,brush:0,actuator:0};['throttle','steer'].forEach(k=>document.getElementById(k).value=0);post('/api/stop',{}).then(update)}
 function startRecord(){post('/api/record/start',{title:document.getElementById('routeName').value}).then(r=>{if(!r.ok)alert(r.error||'Не удалось начать запись');update()})}
-function stopRecord(){post('/api/record/stop',{}).then(update)}
+function stopRecord(){post('/api/record/stop',{}).then(()=>{update();loadRecords()})}
 function playFile(file){if(!confirm('Воспроизвести маршрут '+file+'? Убедись, что зона движения свободна.'))return;post('/api/play',{file}).then(r=>{if(!r.ok)alert(r.error||'Не удалось запустить');update()})}
 function stopPlay(){post('/api/play/stop',{}).then(update)}
 function deleteFile(file){if(!confirm('Удалить '+file+'?'))return;post('/api/delete',{file}).then(loadRecords)}
-function saveSettings(){post('/api/settings',{mix:document.getElementById('mix').value,deadzone:Number(document.getElementById('deadzone').value),sensitivity:Number(document.getElementById('sensitivity').value)}).then(r=>{if(!r.ok)alert(r.error||'Ошибка сохранения')})}
+function saveSettings(){let invert=[...document.querySelectorAll('.invert')].map(x=>x.checked);post('/api/settings',{mix:document.getElementById('mix').value,deadzone:Number(document.getElementById('deadzone').value),sensitivity:Number(document.getElementById('sensitivity').value),invert}).then(r=>{if(!r.ok)alert(r.error||'Ошибка сохранения')})}
 function renderRecords(items){let el=document.getElementById('records');if(!items.length){el.innerHTML='<div class="small">Записей пока нет</div>';return}el.innerHTML=items.map(x=>'<div class="recordrow"><div><b>'+esc(x.title)+'</b><div class="small">'+x.duration+' · '+x.frames+' кадров</div></div><div><button class="good" onclick="playFile(\\''+esc(x.file)+'\\')">▶</button> <button onclick="deleteFile(\\''+esc(x.file)+'\\')">✕</button></div></div>').join('')}
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function loadRecords(){fetch('/api/records').then(r=>r.json()).then(j=>renderRecords(j.records||[])).catch(()=>{})}
@@ -173,7 +173,7 @@ document.getElementById('sourceLabel').textContent=source==='rc'?'Радиопу
 document.getElementById('mixBadge').textContent=s.mix==='esp'?'● MIX ESP32':'● MIX TX';
 document.getElementById('mixBadge').style.color=s.mix==='esp'?'#4ade80':'#93c5fd';
 document.getElementById('runMode').textContent=s.playing?'ВОСПРОИЗВЕДЕНИЕ':s.recording?'ЗАПИСЬ':'Ручное управление';
-document.getElementById('recState').textContent=s.recording?'● Идёт запись':'Запись не ведётся';
+document.getElementById('recState').textContent=s.recording?'● Идёт запись':'Запись не ведётся';document.getElementById('mix').value=s.mix;document.getElementById('deadzone').value=s.deadzone;document.getElementById('deadVal').textContent=s.deadzone+' мкс';document.getElementById('sensitivity').value=s.sensitivity;document.getElementById('sensVal').textContent=s.sensitivity+'%';document.querySelectorAll('.invert').forEach((x,i)=>x.checked=!!s.invert[i]);
 document.getElementById('diag').textContent='Кадров SBUS: '+s.sbusFrames+' · PCA9685: '+(s.pca?'OK':'ОШИБКА')+' · Свободно LittleFS: '+s.fsFree+' байт';
 document.getElementById('channels').textContent='SBUS CH1–CH8: '+s.channels.slice(0,8).join(' / ');
 document.getElementById('outputs').textContent='PWM 0–3: '+s.outputs.join(' / ')+' мкс';
@@ -290,6 +290,10 @@ void saveSettingsFromJson(JsonDocument &doc) {
   if (doc["mix"].is<const char *>()) mixEsp32 = (String((const char *)doc["mix"]) == "esp");
   if (doc["deadzone"].is<int>()) deadzoneUs = constrain((int)doc["deadzone"], 0, 150);
   if (doc["sensitivity"].is<int>()) steeringSensitivity = constrain((int)doc["sensitivity"], 25, 200);
+  if (doc["invert"].is<JsonArray>()) {
+    JsonArray inv = doc["invert"].as<JsonArray>();
+    for (uint8_t i = 0; i < 4 && i < inv.size(); ++i) invertChannel[i] = inv[i].as<bool>();
+  }
   prefs.putBool("mixEsp", mixEsp32);
   prefs.putUShort("deadzone", deadzoneUs);
   prefs.putUShort("steer", steeringSensitivity);
@@ -432,6 +436,7 @@ void enforceActuatorLimit(uint16_t &pulse, bool duringPlayback) {
       if (playbackFile) playbackFile.close();
       playbackHasFrame = false;
       setNeutralOutputs();
+      setPowerEnabled(false);
     }
   }
 }
@@ -567,6 +572,7 @@ bool startPlayback(const String &fileName) {
     playbackFile.close();
     return false;
   }
+  currentRecordName = path.substring(1);
   playbackStartMs = millis();
   playing = true;
   actuatorActive = false;
@@ -617,6 +623,10 @@ void handleStatus() {
   doc["playing"] = playing;
   doc["source"] = controlSource;
   doc["mix"] = mixModeIsEsp() ? "esp" : "tx";
+  doc["deadzone"] = deadzoneUs;
+  doc["sensitivity"] = steeringSensitivity;
+  JsonArray inv = doc["invert"].to<JsonArray>();
+  for (uint8_t i = 0; i < 4; ++i) inv.add(invertChannel[i]);
   JsonArray channels = doc["channels"].to<JsonArray>();
   for (uint8_t i = 0; i < 16; ++i) channels.add(sbusChannels[i]);
   JsonArray outputs = doc["outputs"].to<JsonArray>();
@@ -670,6 +680,7 @@ void handleSource() {
   if (requested != controlSource) {
     if (recording) stopRecording();
     if (playing) stopPlayback();
+    setPowerEnabled(false);
     controlSource = requested;
     setNeutralOutputs();
   }
@@ -780,7 +791,7 @@ void setup() {
     for (uint8_t i = 0; i < 4; ++i) pca.setPWM(i, 0, pulseToTicks(1500));
   }
 
-  fsReady = LittleFS.begin(false);
+  fsReady = LittleFS.begin(true); // first boot formats an empty LittleFS partition if needed
   loadSettings();
   setNeutralOutputs();
 
