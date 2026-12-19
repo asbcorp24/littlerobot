@@ -1,0 +1,841 @@
+#include <Arduino.h>
+#include <Wire.h>
+#include <WiFi.h>
+#include <WebServer.h>
+#include <LittleFS.h>
+#include <Preferences.h>
+#include <ArduinoJson.h>
+#include <Adafruit_PWMServoDriver.h>
+
+// LittleRobot: ESP32-WROOM-32 + Microzone M7 SBUS + PCA9685.
+// PCA outputs: 0 left track, 1 right track, 2 actuator, 3 brush.
+
+static constexpr int SBUS_RX_PIN = 16;
+static constexpr int I2C_SDA_PIN = 21;
+static constexpr int I2C_SCL_PIN = 22;
+static constexpr int PCA_OE_PIN = 23;       // HIGH disables PCA9685 outputs
+static constexpr int MIX_SWITCH_PIN = 13;   // optional: LOW = ESP mix, HIGH = TX mix
+static constexpr int POWER_RELAY_PIN = 14;  // relay driver only; never drive a coil directly
+
+static constexpr bool SBUS_INVERTED = true; // standard inverted SBUS; change if receiver output is non-inverted
+static constexpr bool MIX_SWITCH_ENABLED = false;
+static constexpr bool POWER_RELAY_ACTIVE_LOW = true;
+static constexpr uint8_t PCA_ADDRESS = 0x40;
+static constexpr uint16_t PWM_FREQUENCY_HZ = 50;
+static constexpr uint32_t SBUS_TIMEOUT_MS = 100;
+static constexpr uint32_t WIFI_COMMAND_TIMEOUT_MS = 600;
+static constexpr uint32_t CONTROL_TICK_MS = 20;
+static constexpr uint32_t ACTUATOR_MAX_MS = 10000;
+static constexpr uint32_t ACTUATOR_NEUTRAL_MS = 500;
+static constexpr size_t MAX_ROUTE_BYTES = 512 * 1024;
+
+static const char *AP_SSID = "LittleRobot";
+static const char *AP_PASSWORD = "Robot-Change-Me";
+
+WebServer server(80);
+HardwareSerial SBusSerial(2);
+Adafruit_PWMServoDriver pca(PCA_ADDRESS);
+Preferences prefs;
+
+bool pcaReady = false;
+bool fsReady = false;
+bool powerEnabled = false;
+bool recording = false;
+bool playing = false;
+bool sbusValid = false;
+bool sbusFailsafe = false;
+bool sbusFrameLost = false;
+bool wifiCommandSeen = false;
+
+uint16_t sbusChannels[16] = {};
+uint8_t sbusFrame[25] = {};
+uint8_t sbusIndex = 0;
+uint32_t lastSbusFrameMs = 0;
+uint32_t sbusFrameCount = 0;
+
+String controlSource = "rc"; // rc | wifi
+bool mixEsp32 = false;
+uint16_t deadzoneUs = 50;
+uint16_t steeringSensitivity = 100;
+bool invertChannel[4] = {false, false, false, false};
+uint16_t pulseMin[4] = {1000, 1000, 1000, 1000};
+uint16_t pulseCenter[4] = {1500, 1500, 1500, 1500};
+uint16_t pulseMax[4] = {2000, 2000, 2000, 2000};
+
+float wifiThrottle = 0.0f;
+float wifiSteering = 0.0f;
+float wifiBrush = 0.0f;
+float wifiActuator = 0.0f;
+uint32_t lastWifiCommandMs = 0;
+
+uint16_t outputPulse[4] = {1500, 1500, 1500, 1500};
+uint32_t lastControlTickMs = 0;
+uint32_t lastStatusLogMs = 0;
+
+bool actuatorActive = false;
+bool actuatorLocked = false;
+uint32_t actuatorStartMs = 0;
+bool actuatorNeutralTiming = false;
+uint32_t actuatorNeutralSinceMs = 0;
+
+#pragma pack(push, 1)
+struct RouteHeader {
+  char magic[4];       // "LRB1"
+  uint16_t version;    // 1
+  uint16_t reserved;
+  char title[32];
+};
+struct RouteFrame {
+  uint32_t tMs;
+  uint16_t pulse[4];
+};
+#pragma pack(pop)
+
+File recordFile;
+File playbackFile;
+RouteHeader routeHeader{};
+RouteFrame playbackFrame{};
+bool playbackHasFrame = false;
+uint32_t recordStartMs = 0;
+uint32_t lastRecordFrameMs = 0;
+uint32_t lastRecordFlushMs = 0;
+uint32_t playbackStartMs = 0;
+uint32_t recordFrameCount = 0;
+String currentRecordName;
+
+static const char INDEX_HTML[] PROGMEM = R"HTML(
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>LittleRobot</title><style>
+:root{color-scheme:dark;--bg:#101722;--card:#1b2736;--line:#334155;--txt:#e5edf7;--muted:#9aa9bc;--blue:#2563eb;--green:#15803d;--red:#b91c1c}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:15px system-ui,Arial;padding:14px;max-width:760px;margin:auto}
+h1{font-size:22px;margin:0}h2{font-size:17px;margin:0 0 12px}.top,.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:12px 0}
+.small{font-size:12px;color:var(--muted)}.lamp{display:inline-block;width:10px;height:10px;border-radius:50%;background:#64748b;margin-right:6px}
+.lamp.on{background:#22c55e;box-shadow:0 0 9px #22c55e}.lamp.warn{background:#f59e0b}.pill{padding:5px 9px;border-radius:20px;background:#26364a;font-size:12px}
+button,select,input{font:inherit;border-radius:9px;border:1px solid var(--line);padding:10px;background:#111c2a;color:var(--txt)}
+button{cursor:pointer;touch-action:manipulation}button:active{filter:brightness(1.3)}button.primary{background:var(--blue);border-color:var(--blue)}button.good{background:var(--green)}button.danger{background:var(--red)}
+button:disabled{opacity:.45}.grid{display:grid;grid-template-columns:1fr 1fr;gap:9px}.full{width:100%}
+input[type=range]{width:100%;padding:0;accent-color:#60a5fa}.axis{margin:13px 0}.axis label{display:flex;justify-content:space-between;margin-bottom:5px}
+.hold{width:100%;min-height:55px;font-weight:700}.holdrow{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+.statusgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.statusgrid div{background:#111c2a;border-radius:9px;padding:9px}
+.recordrow{display:flex;align-items:center;justify-content:space-between;gap:8px;border-top:1px solid var(--line);padding:10px 0}
+.recordrow:first-child{border-top:0}.recordrow button{padding:7px 9px}.tabs{display:flex;gap:8px;flex-wrap:wrap}.tabs button{flex:1}
+details summary{cursor:pointer;font-weight:650} .dangerText{color:#fca5a5}
+</style></head><body>
+<div class="top"><div><h1>LittleRobot</h1><div class="small">SBUS · PCA9685 · Wi-Fi</div></div><span class="pill"><i id="wifiLamp" class="lamp on"></i>Wi-Fi</span></div>
+<div class="card"><div class="row"><b>Состояние</b><span id="mixBadge" class="pill">MIX TX</span></div>
+<div class="statusgrid" style="margin-top:10px"><div><span class="small">SBUS</span><br><b id="sbus">Нет сигнала</b></div><div><span class="small">Питание модулей</span><br><b id="power">ВЫКЛ</b></div><div><span class="small">Источник</span><br><b id="sourceLabel">Радиопульт</b></div><div><span class="small">Режим</span><br><b id="runMode">Ручное управление</b></div></div></div>
+<div class="card"><h2>Управление</h2>
+<div class="row"><label for="source">Источник команд</label><select id="source" onchange="setSource(this.value)"><option value="rc">Радиопульт SBUS</option><option value="wifi">Телефон Wi-Fi</option></select></div>
+<div class="axis"><label><span>Газ</span><b id="throttleVal">0%</b></label><input id="throttle" type="range" min="-100" max="100" value="0" oninput="setAxis('throttle',this.value)"></div>
+<div class="axis"><label><span>Поворот</span><b id="steerVal">0%</b></label><input id="steer" type="range" min="-100" max="100" value="0" oninput="setAxis('steer',this.value)"></div>
+<div class="holdrow"><button class="hold" onpointerdown="hold('brush',-1)" onpointerup="release('brush')" onpointerleave="release('brush)" onpointercancel="release('brush')">Щётка ◀</button><button class="hold" onpointerdown="hold('brush',1)" onpointerup="release('brush')" onpointerleave="release('brush')" onpointercancel="release('brush')">Щётка ▶</button></div>
+<div class="holdrow" style="margin-top:9px"><button class="hold" onpointerdown="hold('actuator',-1)" onpointerup="release('actuator')" onpointerleave="release('actuator')" onpointercancel="release('actuator')">Актуатор ▼</button><button class="hold" onpointerdown="hold('actuator',1)" onpointerup="release('actuator')" onpointerleave="release('actuator')" onpointercancel="release('actuator')">Актуатор ▲</button></div>
+<div class="small" style="margin-top:8px">Удерживай кнопку для движения. Актуатор ограничен 10 секундами.</div>
+<div class="grid" style="margin-top:12px"><button id="powerBtn" class="good" onclick="togglePower()">Включить питание</button><button class="danger" onclick="stopAll()">АВАРИЙНЫЙ STOP</button></div>
+</div>
+<div class="card"><h2>Запись и воспроизведение</h2><div class="row"><input id="routeName" placeholder="Название маршрута" style="flex:1;min-width:0"><button class="danger" onclick="startRecord()">● REC</button></div>
+<div class="row" style="margin-top:9px"><span class="small" id="recState">Запись не ведётся</span><button onclick="stopRecord()">■ Завершить запись</button></div>
+<div id="records" style="margin-top:8px"><div class="small">Загрузка записей…</div></div>
+<div class="small" style="margin-top:8px">Записываются четыре итоговых PWM-канала с шагом 20 мс. Воспроизведение требует включённого питания и активной связи с оператором.</div></div>
+<div class="card"><details><summary>Настройки</summary><div style="margin-top:12px">
+<div class="row"><label>Микширование</label><select id="mix" onchange="saveSettings()"><option value="tx">MIX пульта</option><option value="esp">MIX ESP32</option></select></div>
+<div class="axis"><label><span>Нейтральная зона ходовых</span><b id="deadVal">50 мкс</b></label><input id="deadzone" type="range" min="0" max="150" step="5" value="50" oninput="deadVal.textContent=this.value+' мкс'" onchange="saveSettings()"></div>
+<div class="axis"><label><span>Чувствительность руля</span><b id="sensVal">100%</b></label><input id="sensitivity" type="range" min="25" max="200" step="5" value="100" oninput="sensVal.textContent=this.value+'%'" onchange="saveSettings()"></div>
+<div class="small">MIX TX передаёт CH1/CH2 напрямую на левую/правую гусеницу. MIX ESP использует CH1 как газ и CH2 как поворот.</div>
+<div id="invertList"></div><button class="full primary" style="margin-top:10px" onclick="saveSettings()">Сохранить настройки</button>
+</div></details></div>
+<div class="card"><h2>Диагностика</h2><div class="small" id="diag">Ожидание данных…</div><div id="channels" class="small" style="margin-top:8px"></div><div id="outputs" class="small" style="margin-top:8px"></div></div>
+<script>
+let cmd={throttle:0,steer:0,brush:0,actuator:0},source='rc',power=false;
+function post(url,data={}){return fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}).then(r=>r.json())}
+function setAxis(k,v){cmd[k]=Number(v)/100;document.getElementById(k+'Val').textContent=v+'%'}
+function hold(k,v){cmd[k]=v}
+function release(k){cmd[k]=0}
+function setSource(v){source=v;post('/api/source',{source:v}).catch(()=>{})}
+function togglePower(){post('/api/power',{enabled:!power}).then(update).catch(()=>alert('Нет ответа ESP32'))}
+function stopAll(){cmd={throttle:0,steer:0,brush:0,actuator:0};['throttle','steer'].forEach(k=>document.getElementById(k).value=0);post('/api/stop',{}).then(update)}
+function startRecord(){post('/api/record/start',{title:document.getElementById('routeName').value}).then(r=>{if(!r.ok)alert(r.error||'Не удалось начать запись');update()})}
+function stopRecord(){post('/api/record/stop',{}).then(update)}
+function playFile(file){if(!confirm('Воспроизвести маршрут '+file+'? Убедись, что зона движения свободна.'))return;post('/api/play',{file}).then(r=>{if(!r.ok)alert(r.error||'Не удалось запустить');update()})}
+function stopPlay(){post('/api/play/stop',{}).then(update)}
+function deleteFile(file){if(!confirm('Удалить '+file+'?'))return;post('/api/delete',{file}).then(loadRecords)}
+function saveSettings(){post('/api/settings',{mix:document.getElementById('mix').value,deadzone:Number(document.getElementById('deadzone').value),sensitivity:Number(document.getElementById('sensitivity').value)}).then(r=>{if(!r.ok)alert(r.error||'Ошибка сохранения')})}
+function renderRecords(items){let el=document.getElementById('records');if(!items.length){el.innerHTML='<div class="small">Записей пока нет</div>';return}el.innerHTML=items.map(x=>'<div class="recordrow"><div><b>'+esc(x.title)+'</b><div class="small">'+x.duration+' · '+x.frames+' кадров</div></div><div><button class="good" onclick="playFile(\\''+esc(x.file)+'\\')">▶</button> <button onclick="deleteFile(\\''+esc(x.file)+'\\')">✕</button></div></div>').join('')}
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function loadRecords(){fetch('/api/records').then(r=>r.json()).then(j=>renderRecords(j.records||[])).catch(()=>{})}
+function update(){fetch('/api/status').then(r=>r.json()).then(s=>{
+power=s.power;source=s.source;document.getElementById('source').value=source;document.getElementById('power').textContent=power?'ВКЛ':'ВЫКЛ';
+document.getElementById('powerBtn').textContent=power?'Выключить питание':'Включить питание';
+document.getElementById('sbus').textContent=s.sbus?'OK':'Нет сигнала';
+document.getElementById('sbus').style.color=s.sbus?'#4ade80':'#fca5a5';
+document.getElementById('sourceLabel').textContent=source==='rc'?'Радиопульт':'Телефон';
+document.getElementById('mixBadge').textContent=s.mix==='esp'?'● MIX ESP32':'● MIX TX';
+document.getElementById('mixBadge').style.color=s.mix==='esp'?'#4ade80':'#93c5fd';
+document.getElementById('runMode').textContent=s.playing?'ВОСПРОИЗВЕДЕНИЕ':s.recording?'ЗАПИСЬ':'Ручное управление';
+document.getElementById('recState').textContent=s.recording?'● Идёт запись':'Запись не ведётся';
+document.getElementById('diag').textContent='Кадров SBUS: '+s.sbusFrames+' · PCA9685: '+(s.pca?'OK':'ОШИБКА')+' · Свободно LittleFS: '+s.fsFree+' байт';
+document.getElementById('channels').textContent='SBUS CH1–CH8: '+s.channels.slice(0,8).join(' / ');
+document.getElementById('outputs').textContent='PWM 0–3: '+s.outputs.join(' / ')+' мкс';
+}).catch(()=>{document.getElementById('wifiLamp').className='lamp warn'})}
+setInterval(()=>{if(source==='wifi')post('/api/manual',cmd).catch(()=>{});},100);
+setInterval(update,500);loadRecords();update();
+</script></body></html>
+)HTML";
+
+void relayWrite(int pin, bool on, bool activeLow) {
+  digitalWrite(pin, (on == activeLow) ? LOW : HIGH);
+}
+
+void setPcaOutputEnable(bool enabled) {
+  digitalWrite(PCA_OE_PIN, enabled ? LOW : HIGH);
+}
+
+uint16_t clampPulse(uint16_t pulse) {
+  return constrain(pulse, 800, 2200);
+}
+
+uint16_t pulseToTicks(uint16_t pulseUs) {
+  return (uint16_t)constrain(lroundf((float)pulseUs * PWM_FREQUENCY_HZ * 4096.0f / 1000000.0f), 0L, 4095L);
+}
+
+void writePwmChannel(uint8_t channel, uint16_t pulseUs) {
+  if (!pcaReady || channel > 15) return;
+  pca.setPWM(channel, 0, pulseToTicks(clampPulse(pulseUs)));
+}
+
+void writeAllOutputs() {
+  for (uint8_t i = 0; i < 4; ++i) writePwmChannel(i, outputPulse[i]);
+}
+
+void setNeutralOutputs() {
+  for (uint8_t i = 0; i < 4; ++i) outputPulse[i] = pulseCenter[i];
+  writeAllOutputs();
+}
+
+void setPowerEnabled(bool enabled) {
+  if (enabled == powerEnabled) return;
+  if (!enabled) {
+    setNeutralOutputs();
+    delay(80);
+    relayWrite(POWER_RELAY_PIN, false, POWER_RELAY_ACTIVE_LOW);
+    powerEnabled = false;
+    setPcaOutputEnable(false);
+    return;
+  }
+  setNeutralOutputs();
+  setPcaOutputEnable(true);
+  delay(100);
+  relayWrite(POWER_RELAY_PIN, true, POWER_RELAY_ACTIVE_LOW);
+  powerEnabled = true;
+}
+
+String jsonResponse(JsonDocument &doc) {
+  String out;
+  serializeJson(doc, out);
+  return out;
+}
+
+void sendResult(bool ok, const String &message = "") {
+  JsonDocument doc;
+  doc["ok"] = ok;
+  if (message.length()) doc["error"] = message;
+  server.send(ok ? 200 : 400, "application/json", jsonResponse(doc));
+}
+
+bool parseBody(JsonDocument &doc) {
+  DeserializationError err = deserializeJson(doc, server.arg("plain"));
+  return !err;
+}
+
+String cleanRouteName(String name) {
+  name.trim();
+  String out;
+  for (size_t i = 0; i < name.length() && out.length() < 28; ++i) {
+    char c = name[i];
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+        (c >= '0' && c <= '9') || c == '-' || c == '_') out += c;
+    else if (c == ' ') out += '_';
+  }
+  if (!out.length()) out = "Route";
+  return out;
+}
+
+String cleanRouteFile(String name) {
+  name.replace("\\", "");
+  name.replace("/", "");
+  name.replace("..", "");
+  if (!name.endsWith(".lrb")) return "";
+  if (!name.startsWith("route_")) return "";
+  return "/" + name;
+}
+
+void loadSettings() {
+  prefs.begin("littlerobot", false);
+  mixEsp32 = prefs.getBool("mixEsp", false);
+  deadzoneUs = constrain(prefs.getUShort("deadzone", 50), 0, 150);
+  steeringSensitivity = constrain(prefs.getUShort("steer", 100), 25, 200);
+  for (uint8_t i = 0; i < 4; ++i) {
+    String k = "inv" + String(i);
+    invertChannel[i] = prefs.getBool(k.c_str(), false);
+    k = "pmin" + String(i); pulseMin[i] = constrain(prefs.getUShort(k.c_str(), 1000), 900, 1400);
+    k = "pcen" + String(i); pulseCenter[i] = constrain(prefs.getUShort(k.c_str(), 1500), 1400, 1600);
+    k = "pmax" + String(i); pulseMax[i] = constrain(prefs.getUShort(k.c_str(), 2000), 1600, 2100);
+    if (pulseMin[i] >= pulseCenter[i]) pulseMin[i] = pulseCenter[i] - 100;
+    if (pulseMax[i] <= pulseCenter[i]) pulseMax[i] = pulseCenter[i] + 100;
+  }
+}
+
+void saveSettingsFromJson(JsonDocument &doc) {
+  if (doc["mix"].is<const char *>()) mixEsp32 = (String((const char *)doc["mix"]) == "esp");
+  if (doc["deadzone"].is<int>()) deadzoneUs = constrain((int)doc["deadzone"], 0, 150);
+  if (doc["sensitivity"].is<int>()) steeringSensitivity = constrain((int)doc["sensitivity"], 25, 200);
+  prefs.putBool("mixEsp", mixEsp32);
+  prefs.putUShort("deadzone", deadzoneUs);
+  prefs.putUShort("steer", steeringSensitivity);
+  for (uint8_t i = 0; i < 4; ++i) {
+    String k = "inv" + String(i);
+    prefs.putBool(k.c_str(), invertChannel[i]);
+    k = "pmin" + String(i); prefs.putUShort(k.c_str(), pulseMin[i]);
+    k = "pcen" + String(i); prefs.putUShort(k.c_str(), pulseCenter[i]);
+    k = "pmax" + String(i); prefs.putUShort(k.c_str(), pulseMax[i]);
+  }
+}
+
+bool mixModeIsEsp() {
+  if (MIX_SWITCH_ENABLED) return digitalRead(MIX_SWITCH_PIN) == LOW;
+  return mixEsp32;
+}
+
+bool parseSbusFrame() {
+  if (sbusFrame[0] != 0x0F) return false;
+  uint8_t footer = sbusFrame[24];
+  if (!(footer == 0x00 || (footer & 0x0F) == 0x04)) return false;
+
+  sbusChannels[0]  = ((sbusFrame[1]       | sbusFrame[2] << 8) & 0x07FF);
+  sbusChannels[1]  = ((sbusFrame[2] >> 3  | sbusFrame[3] << 5) & 0x07FF);
+  sbusChannels[2]  = ((sbusFrame[3] >> 6  | sbusFrame[4] << 2 | sbusFrame[5] << 10) & 0x07FF);
+  sbusChannels[3]  = ((sbusFrame[5] >> 1  | sbusFrame[6] << 7) & 0x07FF);
+  sbusChannels[4]  = ((sbusFrame[6] >> 4  | sbusFrame[7] << 4) & 0x07FF);
+  sbusChannels[5]  = ((sbusFrame[7] >> 7  | sbusFrame[8] << 1 | sbusFrame[9] << 9) & 0x07FF);
+  sbusChannels[6]  = ((sbusFrame[9] >> 2  | sbusFrame[10] << 6) & 0x07FF);
+  sbusChannels[7]  = ((sbusFrame[10] >> 5 | sbusFrame[11] << 3) & 0x07FF);
+  sbusChannels[8]  = ((sbusFrame[12]      | sbusFrame[13] << 8) & 0x07FF);
+  sbusChannels[9]  = ((sbusFrame[13] >> 3 | sbusFrame[14] << 5) & 0x07FF);
+  sbusChannels[10] = ((sbusFrame[14] >> 6 | sbusFrame[15] << 2 | sbusFrame[16] << 10) & 0x07FF);
+  sbusChannels[11] = ((sbusFrame[16] >> 1 | sbusFrame[17] << 7) & 0x07FF);
+  sbusChannels[12] = ((sbusFrame[17] >> 4 | sbusFrame[18] << 4) & 0x07FF);
+  sbusChannels[13] = ((sbusFrame[18] >> 7 | sbusFrame[19] << 1 | sbusFrame[20] << 9) & 0x07FF);
+  sbusChannels[14] = ((sbusFrame[20] >> 2 | sbusFrame[21] << 6) & 0x07FF);
+  sbusChannels[15] = ((sbusFrame[21] >> 5 | sbusFrame[22] << 3) & 0x07FF);
+
+  uint8_t flags = sbusFrame[23];
+  sbusFrameLost = flags & 0x04;
+  sbusFailsafe = flags & 0x08;
+  lastSbusFrameMs = millis();
+  ++sbusFrameCount;
+  sbusValid = !sbusFailsafe;
+  return true;
+}
+
+void readSbus() {
+  while (SBusSerial.available()) {
+    uint8_t b = (uint8_t)SBusSerial.read();
+    if (sbusIndex == 0) {
+      if (b == 0x0F) {
+        sbusFrame[0] = b;
+        sbusIndex = 1;
+      }
+    } else {
+      sbusFrame[sbusIndex++] = b;
+      if (sbusIndex >= sizeof(sbusFrame)) {
+        parseSbusFrame();
+        sbusIndex = 0;
+      }
+    }
+  }
+  if (millis() - lastSbusFrameMs > SBUS_TIMEOUT_MS) sbusValid = false;
+}
+
+float sbusNormalized(uint8_t channel) {
+  if (channel >= 16) return 0.0f;
+  int v = sbusChannels[channel];
+  float n = (v >= 992) ? (float)(v - 992) / 819.0f : (float)(v - 992) / 820.0f;
+  return constrain(n, -1.0f, 1.0f);
+}
+
+float applyDeadzone(float value) {
+  float dz = (float)deadzoneUs / 500.0f;
+  float a = fabsf(value);
+  if (a <= dz) return 0.0f;
+  float scaled = (a - dz) / (1.0f - dz);
+  return copysignf(constrain(scaled, 0.0f, 1.0f), value);
+}
+
+uint16_t normalizedToPulse(uint8_t output, float value, bool useDeadzone) {
+  value = constrain(value, -1.0f, 1.0f);
+  if (useDeadzone) value = applyDeadzone(value);
+  if (invertChannel[output]) value = -value;
+  if (value < 0) {
+    return (uint16_t)lroundf(pulseCenter[output] + value * (pulseCenter[output] - pulseMin[output]));
+  }
+  return (uint16_t)lroundf(pulseCenter[output] + value * (pulseMax[output] - pulseCenter[output]));
+}
+
+bool controlFresh() {
+  if (controlSource == "rc") return sbusValid && (millis() - lastSbusFrameMs <= SBUS_TIMEOUT_MS);
+  return wifiCommandSeen && (millis() - lastWifiCommandMs <= WIFI_COMMAND_TIMEOUT_MS);
+}
+
+bool inputsNeutral() {
+  if (controlSource == "rc") {
+    for (uint8_t i = 0; i < 4; ++i) if (fabsf(sbusNormalized(i)) > 0.08f) return false;
+    return true;
+  }
+  return fabsf(wifiThrottle) < 0.08f && fabsf(wifiSteering) < 0.08f &&
+         fabsf(wifiBrush) < 0.08f && fabsf(wifiActuator) < 0.08f;
+}
+
+void enforceActuatorLimit(uint16_t &pulse, bool duringPlayback) {
+  uint16_t center = pulseCenter[2];
+  bool moving = abs((int)pulse - (int)center) > 45;
+  uint32_t now = millis();
+
+  if (!moving) {
+    actuatorActive = false;
+    if (actuatorLocked) {
+      if (!actuatorNeutralTiming) {
+        actuatorNeutralTiming = true;
+        actuatorNeutralSinceMs = now;
+      } else if (now - actuatorNeutralSinceMs >= ACTUATOR_NEUTRAL_MS) {
+        actuatorLocked = false;
+        actuatorNeutralTiming = false;
+      }
+    }
+    return;
+  }
+
+  actuatorNeutralTiming = false;
+  if (actuatorLocked) {
+    pulse = center;
+    return;
+  }
+  if (!actuatorActive) {
+    actuatorActive = true;
+    actuatorStartMs = now;
+  } else if (now - actuatorStartMs >= ACTUATOR_MAX_MS) {
+    actuatorLocked = true;
+    actuatorActive = false;
+    pulse = center;
+    if (duringPlayback) {
+      playing = false;
+      if (playbackFile) playbackFile.close();
+      playbackHasFrame = false;
+      setNeutralOutputs();
+    }
+  }
+}
+
+void calculateManualOutputs() {
+  float throttle = 0, steering = 0, brush = 0, actuator = 0;
+  if (controlSource == "rc") {
+    throttle = sbusNormalized(0);   // SBUS CH1
+    steering = sbusNormalized(1);   // SBUS CH2
+    brush = sbusNormalized(2);      // SBUS CH3
+    actuator = sbusNormalized(3);   // SBUS CH4
+  } else {
+    throttle = wifiThrottle;
+    steering = wifiSteering;
+    brush = wifiBrush;
+    actuator = wifiActuator;
+  }
+
+  float left = throttle;
+  float right = steering;
+  if (controlSource == "wifi" || mixModeIsEsp()) {
+    float turn = steering * ((float)steeringSensitivity / 100.0f);
+    left = constrain(throttle + turn, -1.0f, 1.0f);
+    right = constrain(throttle - turn, -1.0f, 1.0f);
+  }
+
+  outputPulse[0] = normalizedToPulse(0, left, true);
+  outputPulse[1] = normalizedToPulse(1, right, true);
+  outputPulse[2] = normalizedToPulse(2, actuator, false);
+  outputPulse[3] = normalizedToPulse(3, brush, false);
+  enforceActuatorLimit(outputPulse[2], false);
+  writeAllOutputs();
+}
+
+String nextRouteFilename() {
+  for (uint16_t i = 1; i < 10000; ++i) {
+    char name[24];
+    snprintf(name, sizeof(name), "/route_%04u.lrb", i);
+    if (!LittleFS.exists(name)) return String(name);
+  }
+  return "";
+}
+
+void stopRecording() {
+  if (recordFile) {
+    recordFile.flush();
+    recordFile.close();
+  }
+  recording = false;
+}
+
+bool startRecording(const String &title) {
+  if (!fsReady || !powerEnabled || playing || recording || !controlFresh()) return false;
+  String path = nextRouteFilename();
+  if (!path.length()) return false;
+  recordFile = LittleFS.open(path, FILE_WRITE);
+  if (!recordFile) return false;
+
+  memset(&routeHeader, 0, sizeof(routeHeader));
+  memcpy(routeHeader.magic, "LRB1", 4);
+  routeHeader.version = 1;
+  String safeTitle = cleanRouteName(title);
+  safeTitle.toCharArray(routeHeader.title, sizeof(routeHeader.title));
+  if (recordFile.write((const uint8_t *)&routeHeader, sizeof(routeHeader)) != sizeof(routeHeader)) {
+    recordFile.close();
+    LittleFS.remove(path);
+    return false;
+  }
+
+  currentRecordName = path.substring(1);
+  recordStartMs = millis();
+  lastRecordFrameMs = recordStartMs - CONTROL_TICK_MS;
+  lastRecordFlushMs = recordStartMs;
+  recordFrameCount = 0;
+  recording = true;
+  return true;
+}
+
+void recordTick() {
+  if (!recording || !recordFile) return;
+  uint32_t now = millis();
+  if (now - lastRecordFrameMs < CONTROL_TICK_MS) return;
+  lastRecordFrameMs = now;
+
+  if (recordFile.size() + sizeof(RouteFrame) > MAX_ROUTE_BYTES ||
+      LittleFS.totalBytes() - LittleFS.usedBytes() < sizeof(RouteFrame) + 4096) {
+    stopRecording();
+    return;
+  }
+
+  RouteFrame frame{};
+  frame.tMs = now - recordStartMs;
+  for (uint8_t i = 0; i < 4; ++i) frame.pulse[i] = outputPulse[i];
+  if (recordFile.write((const uint8_t *)&frame, sizeof(frame)) != sizeof(frame)) {
+    stopRecording();
+    return;
+  }
+  ++recordFrameCount;
+  if (now - lastRecordFlushMs >= 1000) {
+    recordFile.flush();
+    lastRecordFlushMs = now;
+  }
+}
+
+bool readNextPlaybackFrame() {
+  if (!playbackFile || playbackFile.available() < (int)sizeof(RouteFrame)) {
+    playbackHasFrame = false;
+    return false;
+  }
+  if (playbackFile.read((uint8_t *)&playbackFrame, sizeof(RouteFrame)) != sizeof(RouteFrame)) {
+    playbackHasFrame = false;
+    return false;
+  }
+  playbackHasFrame = true;
+  return true;
+}
+
+bool startPlayback(const String &fileName) {
+  if (!fsReady || !powerEnabled || playing || recording || !controlFresh()) return false;
+  if (!inputsNeutral()) return false;
+  String path = cleanRouteFile(fileName);
+  if (!path.length() || !LittleFS.exists(path)) return false;
+
+  playbackFile = LittleFS.open(path, FILE_READ);
+  if (!playbackFile) return false;
+  RouteHeader header{};
+  if (playbackFile.read((uint8_t *)&header, sizeof(header)) != sizeof(header) ||
+      memcmp(header.magic, "LRB1", 4) != 0 || header.version != 1) {
+    playbackFile.close();
+    return false;
+  }
+  if (!readNextPlaybackFrame()) {
+    playbackFile.close();
+    return false;
+  }
+  playbackStartMs = millis();
+  playing = true;
+  actuatorActive = false;
+  actuatorLocked = false;
+  actuatorNeutralTiming = false;
+  return true;
+}
+
+void stopPlayback(bool neutralize = true) {
+  if (playbackFile) playbackFile.close();
+  playing = false;
+  playbackHasFrame = false;
+  if (neutralize) setNeutralOutputs();
+}
+
+void playbackTick() {
+  if (!playing || !playbackHasFrame) return;
+  uint32_t elapsed = millis() - playbackStartMs;
+  if (elapsed < playbackFrame.tMs) return;
+
+  for (uint8_t i = 0; i < 4; ++i) outputPulse[i] = clampPulse(playbackFrame.pulse[i]);
+  enforceActuatorLimit(outputPulse[2], true);
+  writeAllOutputs();
+  if (!playing) return;
+
+  if (!readNextPlaybackFrame()) {
+    stopPlayback(true);
+    setPowerEnabled(false);
+    return;
+  }
+}
+
+void handleRoot() {
+  server.send_P(200, "text/html; charset=utf-8", INDEX_HTML);
+}
+
+void handleStatus() {
+  JsonDocument doc;
+  doc["sbus"] = sbusValid && (millis() - lastSbusFrameMs <= SBUS_TIMEOUT_MS);
+  doc["sbusFailsafe"] = sbusFailsafe;
+  doc["sbusFrameLost"] = sbusFrameLost;
+  doc["sbusFrames"] = sbusFrameCount;
+  doc["pca"] = pcaReady;
+  doc["fs"] = fsReady;
+  doc["fsFree"] = fsReady ? LittleFS.totalBytes() - LittleFS.usedBytes() : 0;
+  doc["power"] = powerEnabled;
+  doc["recording"] = recording;
+  doc["playing"] = playing;
+  doc["source"] = controlSource;
+  doc["mix"] = mixModeIsEsp() ? "esp" : "tx";
+  JsonArray channels = doc["channels"].to<JsonArray>();
+  for (uint8_t i = 0; i < 16; ++i) channels.add(sbusChannels[i]);
+  JsonArray outputs = doc["outputs"].to<JsonArray>();
+  for (uint8_t i = 0; i < 4; ++i) outputs.add(outputPulse[i]);
+  server.send(200, "application/json", jsonResponse(doc));
+}
+
+void handleRecords() {
+  JsonDocument doc;
+  JsonArray list = doc["records"].to<JsonArray>();
+  if (fsReady) {
+    File root = LittleFS.open("/");
+    File file = root.openNextFile();
+    while (file) {
+      String name = String(file.name());
+      if (name.endsWith(".lrb") && file.size() >= sizeof(RouteHeader)) {
+        RouteHeader h{};
+        file.seek(0);
+        if (file.read((uint8_t *)&h, sizeof(h)) == sizeof(h) && memcmp(h.magic, "LRB1", 4) == 0) {
+          uint32_t frames = (file.size() - sizeof(RouteHeader)) / sizeof(RouteFrame);
+          JsonObject item = list.add<JsonObject>();
+          item["file"] = name.startsWith("/") ? name.substring(1) : name;
+          item["title"] = String(h.title);
+          item["frames"] = frames;
+          item["duration"] = String((frames * CONTROL_TICK_MS) / 1000) + " сек";
+        }
+      }
+      file = root.openNextFile();
+    }
+  }
+  server.send(200, "application/json", jsonResponse(doc));
+}
+
+void handleManual() {
+  JsonDocument doc;
+  if (!parseBody(doc)) return sendResult(false, "Некорректный JSON");
+  wifiThrottle = constrain(doc["throttle"] | 0.0f, -1.0f, 1.0f);
+  wifiSteering = constrain(doc["steer"] | 0.0f, -1.0f, 1.0f);
+  wifiBrush = constrain(doc["brush"] | 0.0f, -1.0f, 1.0f);
+  wifiActuator = constrain(doc["actuator"] | 0.0f, -1.0f, 1.0f);
+  wifiCommandSeen = true;
+  lastWifiCommandMs = millis();
+  sendResult(true);
+}
+
+void handleSource() {
+  JsonDocument doc;
+  if (!parseBody(doc)) return sendResult(false, "Некорректный JSON");
+  String requested = doc["source"] | "rc";
+  if (requested != "rc" && requested != "wifi") return sendResult(false, "Неизвестный источник");
+  if (requested != controlSource) {
+    if (recording) stopRecording();
+    if (playing) stopPlayback();
+    controlSource = requested;
+    setNeutralOutputs();
+  }
+  sendResult(true);
+}
+
+void handlePower() {
+  JsonDocument doc;
+  if (!parseBody(doc)) return sendResult(false, "Некорректный JSON");
+  bool enabled = doc["enabled"] | false;
+  if (enabled) {
+    if (!pcaReady) return sendResult(false, "PCA9685 не обнаружен");
+    if (!controlFresh()) return sendResult(false, "Нет актуального сигнала управления");
+    if (!inputsNeutral()) return sendResult(false, "Перед включением переведи все органы управления в нейтраль");
+  }
+  if (!enabled) {
+    if (recording) stopRecording();
+    if (playing) stopPlayback();
+  }
+  setPowerEnabled(enabled);
+  sendResult(true);
+}
+
+void handleStop() {
+  if (recording) stopRecording();
+  if (playing) stopPlayback();
+  setPowerEnabled(false);
+  sendResult(true);
+}
+
+void handleSettings() {
+  JsonDocument doc;
+  if (!parseBody(doc)) return sendResult(false, "Некорректный JSON");
+  if (powerEnabled || recording || playing) return sendResult(false, "Выключи питание перед изменением настроек");
+  saveSettingsFromJson(doc);
+  sendResult(true);
+}
+
+void handleRecordStart() {
+  JsonDocument doc;
+  if (!parseBody(doc)) return sendResult(false, "Некорректный JSON");
+  String title = doc["title"] | "Route";
+  if (!startRecording(title)) return sendResult(false, "Для записи нужны включённое питание и актуальное управление");
+  sendResult(true);
+}
+
+void handleRecordStop() {
+  stopRecording();
+  sendResult(true);
+}
+
+void handlePlay() {
+  JsonDocument doc;
+  if (!parseBody(doc)) return sendResult(false, "Некорректный JSON");
+  String file = doc["file"] | "";
+  if (!startPlayback(file)) return sendResult(false, "Не удалось запустить: проверь питание, нейтраль, связь и файл");
+  sendResult(true);
+}
+
+void handlePlayStop() {
+  stopPlayback();
+  sendResult(true);
+}
+
+void handleDelete() {
+  JsonDocument doc;
+  if (!parseBody(doc)) return sendResult(false, "Некорректный JSON");
+  String path = cleanRouteFile(doc["file"] | "");
+  if (!path.length() || !fsReady || !LittleFS.exists(path)) return sendResult(false, "Файл не найден");
+  if (playing && ("/" + currentRecordName) == path) stopPlayback();
+  bool ok = LittleFS.remove(path);
+  sendResult(ok, ok ? "" : "Не удалось удалить файл");
+}
+
+void setupWeb() {
+  server.on("/", HTTP_GET, handleRoot);
+  server.on("/api/status", HTTP_GET, handleStatus);
+  server.on("/api/records", HTTP_GET, handleRecords);
+  server.on("/api/manual", HTTP_POST, handleManual);
+  server.on("/api/source", HTTP_POST, handleSource);
+  server.on("/api/power", HTTP_POST, handlePower);
+  server.on("/api/stop", HTTP_POST, handleStop);
+  server.on("/api/settings", HTTP_POST, handleSettings);
+  server.on("/api/record/start", HTTP_POST, handleRecordStart);
+  server.on("/api/record/stop", HTTP_POST, handleRecordStop);
+  server.on("/api/play", HTTP_POST, handlePlay);
+  server.on("/api/play/stop", HTTP_POST, handlePlayStop);
+  server.on("/api/delete", HTTP_POST, handleDelete);
+  server.begin();
+}
+
+void setup() {
+  Serial.begin(115200);
+  delay(100);
+
+  pinMode(PCA_OE_PIN, OUTPUT);
+  digitalWrite(PCA_OE_PIN, HIGH); // hard disable PCA outputs during boot
+
+  pinMode(POWER_RELAY_PIN, OUTPUT);
+  relayWrite(POWER_RELAY_PIN, false, POWER_RELAY_ACTIVE_LOW);
+  pinMode(MIX_SWITCH_PIN, INPUT_PULLUP);
+
+  Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN, 100000);
+  pcaReady = pca.begin();
+  if (pcaReady) {
+    pca.setPWMFreq(PWM_FREQUENCY_HZ);
+    delay(10);
+    for (uint8_t i = 0; i < 4; ++i) pca.setPWM(i, 0, pulseToTicks(1500));
+  }
+
+  fsReady = LittleFS.begin(false);
+  loadSettings();
+  setNeutralOutputs();
+
+  SBusSerial.begin(100000, SERIAL_8E2, SBUS_RX_PIN, -1, SBUS_INVERTED);
+
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP(AP_SSID, AP_PASSWORD);
+  setupWeb();
+
+  lastControlTickMs = millis();
+  Serial.println();
+  Serial.println("LittleRobot started");
+  Serial.printf("AP: %s | IP: %s\n", AP_SSID, WiFi.softAPIP().toString().c_str());
+  Serial.printf("PCA9685: %s | LittleFS: %s | SBUS inverted: %s\n",
+                pcaReady ? "OK" : "NOT FOUND",
+                fsReady ? "OK" : "NOT MOUNTED",
+                SBUS_INVERTED ? "yes" : "no");
+  Serial.println("Outputs remain disabled until operator enables power.");
+}
+
+void loop() {
+  readSbus();
+  server.handleClient();
+
+  uint32_t now = millis();
+
+  if (playing) {
+    if (!controlFresh()) {
+      stopPlayback();
+      setPowerEnabled(false);
+    } else {
+      playbackTick();
+    }
+  } else if (powerEnabled) {
+    if (!controlFresh()) {
+      if (recording) stopRecording();
+      setPowerEnabled(false);
+      setNeutralOutputs();
+    } else {
+      if (now - lastControlTickMs >= CONTROL_TICK_MS) {
+        lastControlTickMs = now;
+        calculateManualOutputs();
+        recordTick();
+      }
+    }
+  } else {
+    setNeutralOutputs();
+  }
+
+  if (now - lastStatusLogMs >= 1000) {
+    lastStatusLogMs = now;
+    Serial.printf("SBUS=%d failsafe=%d lost=%d frames=%lu source=%s mix=%s power=%d rec=%d play=%d PCA=%d out=%u,%u,%u,%u\n",
+      sbusValid, sbusFailsafe, sbusFrameLost, (unsigned long)sbusFrameCount,
+      controlSource.c_str(), mixModeIsEsp() ? "ESP" : "TX", powerEnabled,
+      recording, playing, pcaReady,
+      outputPulse[0], outputPulse[1], outputPulse[2], outputPulse[3]);
+  }
+}
