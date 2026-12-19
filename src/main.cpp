@@ -394,9 +394,11 @@ bool controlFresh() {
 
 bool playbackOperatorOverride() {
   if (controlSource == "rc") {
-    return fabsf(sbusNormalized(0)) > 0.15f || fabsf(sbusNormalized(1)) > 0.15f;
+    for (uint8_t i = 0; i < 4; ++i) if (fabsf(sbusNormalized(i)) > 0.15f) return true;
+    return false;
   }
-  return fabsf(wifiThrottle) > 0.15f || fabsf(wifiSteering) > 0.15f;
+  return fabsf(wifiThrottle) > 0.15f || fabsf(wifiSteering) > 0.15f ||
+         fabsf(wifiBrush) > 0.15f || fabsf(wifiActuator) > 0.15f;
 }
 
 bool inputsNeutral() {
