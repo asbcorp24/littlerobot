@@ -557,7 +557,7 @@ bool readNextPlaybackFrame() {
 
 bool startPlayback(const String &fileName) {
   if (!fsReady || !powerEnabled || playing || recording || !controlFresh()) return false;
-  if (!inputsNeutral()) return false;
+  if (!inputsNeutral() || actuatorLocked) return false;
   String path = cleanRouteFile(fileName);
   if (!path.length() || !LittleFS.exists(path)) return false;
 
@@ -577,7 +577,6 @@ bool startPlayback(const String &fileName) {
   playbackStartMs = millis();
   playing = true;
   actuatorActive = false;
-  actuatorLocked = false;
   actuatorNeutralTiming = false;
   return true;
 }
