@@ -147,7 +147,7 @@ details summary{cursor:pointer;font-weight:650} .dangerText{color:#fca5a5}
 </div></details></div>
 <div class="card"><h2>Диагностика</h2><div class="small" id="diag">Ожидание данных…</div><div id="channels" class="small" style="margin-top:8px"></div><div id="outputs" class="small" style="margin-top:8px"></div></div>
 <script>
-let cmd={throttle:0,steer:0,brush:0,actuator:0},source='rc',power=false;
+let cmd={throttle:0,steer:0,brush:0,actuator:0},source='rc',power=false,settingsLoaded=false;
 function post(url,data={}){return fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}).then(r=>r.json())}
 function setAxis(k,v){cmd[k]=Number(v)/100;document.getElementById(k+'Val').textContent=v+'%'}
 function hold(k,v){cmd[k]=v}
@@ -155,13 +155,13 @@ function release(k){cmd[k]=0}
 function setSource(v){source=v;post('/api/source',{source:v}).catch(()=>{})}
 function togglePower(){post('/api/power',{enabled:!power}).then(update).catch(()=>alert('Нет ответа ESP32'))}
 function stopAll(){cmd={throttle:0,steer:0,brush:0,actuator:0};['throttle','steer'].forEach(k=>document.getElementById(k).value=0);post('/api/stop',{}).then(update)}
-function startRecord(){post('/api/record/start',{title:document.getElementById('routeName').value}).then(r=>{if(!r.ok)alert(r.error||'Не удалось начать запись');update()})}
+function startRecord(){post('/api/record/start',{title:document.getElementById('routeName').value}).then(r=>{if(!r.ok)alert(r.error||'Не удалось начать запись');update();loadRecords()})}
 function stopRecord(){post('/api/record/stop',{}).then(()=>{update();loadRecords()})}
 function playFile(file){if(!confirm('Воспроизвести маршрут '+file+'? Убедись, что зона движения свободна.'))return;post('/api/play',{file}).then(r=>{if(!r.ok)alert(r.error||'Не удалось запустить');update()})}
-function stopPlay(){post('/api/play/stop',{}).then(update)}
+function stopPlay(){post('/api/play/stop',{}).then(()=>{update();loadRecords()})}
 function deleteFile(file){if(!confirm('Удалить '+file+'?'))return;post('/api/delete',{file}).then(loadRecords)}
 function saveSettings(){let invert=[...document.querySelectorAll('.invert')].map(x=>x.checked);post('/api/settings',{mix:document.getElementById('mix').value,deadzone:Number(document.getElementById('deadzone').value),sensitivity:Number(document.getElementById('sensitivity').value),invert}).then(r=>{if(!r.ok)alert(r.error||'Ошибка сохранения')})}
-function renderRecords(items){let el=document.getElementById('records');if(!items.length){el.innerHTML='<div class="small">Записей пока нет</div>';return}el.innerHTML=items.map(x=>'<div class="recordrow"><div><b>'+esc(x.title)+'</b><div class="small">'+x.duration+' · '+x.frames+' кадров</div></div><div><button class="good" onclick="playFile(\\''+esc(x.file)+'\\')">▶</button> <button onclick="deleteFile(\\''+esc(x.file)+'\\')">✕</button></div></div>').join('')}
+function renderRecords(items){let el=document.getElementById('records');el.innerHTML='';if(!items.length){el.innerHTML='<div class="small">Записей пока нет</div>';return}items.forEach(x=>{let row=document.createElement('div');row.className='recordrow';let info=document.createElement('div');let title=document.createElement('b');title.textContent=x.title;let meta=document.createElement('div');meta.className='small';meta.textContent=x.duration+' · '+x.frames+' кадров';info.append(title,meta);let actions=document.createElement('div');let play=document.createElement('button');play.className='good';play.textContent='▶';play.onclick=()=>playFile(x.file);let del=document.createElement('button');del.textContent='✕';del.onclick=()=>deleteFile(x.file);actions.append(play,del);row.append(info,actions);el.append(row)})}
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function loadRecords(){fetch('/api/records').then(r=>r.json()).then(j=>renderRecords(j.records||[])).catch(()=>{})}
 function update(){fetch('/api/status').then(r=>r.json()).then(s=>{
@@ -173,7 +173,7 @@ document.getElementById('sourceLabel').textContent=source==='rc'?'Радиопу
 document.getElementById('mixBadge').textContent=s.mix==='esp'?'● MIX ESP32':'● MIX TX';
 document.getElementById('mixBadge').style.color=s.mix==='esp'?'#4ade80':'#93c5fd';
 document.getElementById('runMode').textContent=s.playing?'ВОСПРОИЗВЕДЕНИЕ':s.recording?'ЗАПИСЬ':'Ручное управление';
-document.getElementById('recState').textContent=s.recording?'● Идёт запись':'Запись не ведётся';document.getElementById('mix').value=s.mix;document.getElementById('deadzone').value=s.deadzone;document.getElementById('deadVal').textContent=s.deadzone+' мкс';document.getElementById('sensitivity').value=s.sensitivity;document.getElementById('sensVal').textContent=s.sensitivity+'%';document.querySelectorAll('.invert').forEach((x,i)=>x.checked=!!s.invert[i]);
+document.getElementById('recState').textContent=s.recording?'● Идёт запись':'Запись не ведётся';if(!settingsLoaded){document.getElementById('mix').value=s.mix;document.getElementById('deadzone').value=s.deadzone;document.getElementById('deadVal').textContent=s.deadzone+' мкс';document.getElementById('sensitivity').value=s.sensitivity;document.getElementById('sensVal').textContent=s.sensitivity+'%';document.querySelectorAll('.invert').forEach((x,i)=>x.checked=!!s.invert[i]);settingsLoaded=true;}
 document.getElementById('diag').textContent='Кадров SBUS: '+s.sbusFrames+' · PCA9685: '+(s.pca?'OK':'ОШИБКА')+' · Свободно LittleFS: '+s.fsFree+' байт';
 document.getElementById('channels').textContent='SBUS CH1–CH8: '+s.channels.slice(0,8).join(' / ');
 document.getElementById('outputs').textContent='PWM 0–3: '+s.outputs.join(' / ')+' мкс';
@@ -742,6 +742,7 @@ void handlePlay() {
 
 void handlePlayStop() {
   stopPlayback();
+  setPowerEnabled(false);
   sendResult(true);
 }
 
@@ -750,7 +751,7 @@ void handleDelete() {
   if (!parseBody(doc)) return sendResult(false, "Некорректный JSON");
   String path = cleanRouteFile(doc["file"] | "");
   if (!path.length() || !fsReady || !LittleFS.exists(path)) return sendResult(false, "Файл не найден");
-  if (playing && ("/" + currentRecordName) == path) stopPlayback();
+  if (playing && ("/" + currentRecordName) == path) { stopPlayback(); setPowerEnabled(false); }
   bool ok = LittleFS.remove(path);
   sendResult(ok, ok ? "" : "Не удалось удалить файл");
 }
