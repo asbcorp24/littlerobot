@@ -392,6 +392,13 @@ bool controlFresh() {
   return wifiCommandSeen && (millis() - lastWifiCommandMs <= WIFI_COMMAND_TIMEOUT_MS);
 }
 
+bool playbackOperatorOverride() {
+  if (controlSource == "rc") {
+    return fabsf(sbusNormalized(0)) > 0.15f || fabsf(sbusNormalized(1)) > 0.15f;
+  }
+  return fabsf(wifiThrottle) > 0.15f || fabsf(wifiSteering) > 0.15f;
+}
+
 bool inputsNeutral() {
   if (controlSource == "rc") {
     for (uint8_t i = 0; i < 4; ++i) if (fabsf(sbusNormalized(i)) > 0.08f) return false;
@@ -820,7 +827,7 @@ void loop() {
   uint32_t now = millis();
 
   if (playing) {
-    if (!controlFresh()) {
+    if (!controlFresh() || playbackOperatorOverride()) {
       stopPlayback();
       setPowerEnabled(false);
     } else {
