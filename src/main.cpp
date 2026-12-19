@@ -152,7 +152,7 @@ function post(url,data={}){return fetch(url,{method:'POST',headers:{'Content-Typ
 function setAxis(k,v){cmd[k]=Number(v)/100;document.getElementById(k+'Val').textContent=v+'%'}
 function hold(k,v){cmd[k]=v}
 function release(k){cmd[k]=0}
-function setSource(v){source=v;post('/api/source',{source:v}).catch(()=>{})}
+function setSource(v){source=v;cmd={throttle:0,steer:0,brush:0,actuator:0};document.getElementById('throttle').value=0;document.getElementById('steer').value=0;setAxis('throttle',0);setAxis('steer',0);post('/api/source',{source:v}).catch(()=>{})}
 function togglePower(){post('/api/power',{enabled:!power}).then(update).catch(()=>alert('Нет ответа ESP32'))}
 function stopAll(){cmd={throttle:0,steer:0,brush:0,actuator:0};['throttle','steer'].forEach(k=>document.getElementById(k).value=0);post('/api/stop',{}).then(update)}
 function startRecord(){post('/api/record/start',{title:document.getElementById('routeName').value}).then(r=>{if(!r.ok)alert(r.error||'Не удалось начать запись');update();loadRecords()})}
@@ -220,6 +220,7 @@ void setPowerEnabled(bool enabled) {
     delay(80);
     relayWrite(POWER_RELAY_PIN, false, POWER_RELAY_ACTIVE_LOW);
     powerEnabled = false;
+    actuatorActive = false;
     setPcaOutputEnable(false);
     return;
   }
