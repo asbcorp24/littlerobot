@@ -506,7 +506,9 @@ bool startRecording(const String &title) {
   memset(&routeHeader, 0, sizeof(routeHeader));
   memcpy(routeHeader.magic, "LRB1", 4);
   routeHeader.version = 1;
-  String safeTitle = cleanRouteName(title);
+  String safeTitle = title;
+  safeTitle.trim();
+  if (!safeTitle.length()) safeTitle = "Route";
   safeTitle.toCharArray(routeHeader.title, sizeof(routeHeader.title));
   if (recordFile.write((const uint8_t *)&routeHeader, sizeof(routeHeader)) != sizeof(routeHeader)) {
     recordFile.close();
