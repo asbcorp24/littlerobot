@@ -8,20 +8,24 @@
 #include <Adafruit_PWMServoDriver.h>
 #include <driver/ledc.h>
 
-// LittleRobot: ESP32-WROOM-32 + Microzone M7 SBUS + PCA9685.
+// LittleRobot: ESP32-WROOM-32 + Microzone MC8RE-V2 SBUS + TXS0108E + PCA9685.
+// SBUS is hardware-inverted by an external NPN stage before GPIO16.
+// TXS0108E: A/LV=3.3V (ESP32), B/HV=5V (PCA9685 and STEP/DIR inputs).
 // PCA outputs: 0 left track, 1 right track, 2 actuator, 3 brush.
 
 static constexpr int SBUS_RX_PIN = 16;
-static constexpr int I2C_SDA_PIN = 21;
-static constexpr int I2C_SCL_PIN = 22;
+static constexpr int I2C_SDA_PIN = 21; // TXS0108E A1/LV1 -> B1/HV1 -> PCA9685 SDA
+static constexpr int I2C_SCL_PIN = 22; // TXS0108E A2/LV2 -> B2/HV2 -> PCA9685 SCL;
 static constexpr int PCA_OE_PIN = 23;       // HIGH disables PCA9685 outputs
 static constexpr int MIX_SWITCH_PIN = 13;   // optional: LOW = ESP mix, HIGH = TX mix
 static constexpr int POWER_RELAY_PIN = 14;  // relay driver only; never drive a coil directly
-static constexpr int STEPPER_STEP_PIN = 25;
-static constexpr int STEPPER_DIR_PIN = 26;
+static constexpr int STEPPER_STEP_PIN = 25; // TXS0108E A3/LV3 -> B3/HV3 -> driver STEP
+static constexpr int STEPPER_DIR_PIN = 26;  // TXS0108E A4/LV4 -> B4/HV4 -> driver DIR
 static constexpr bool STEPPER_DIR_INVERT = false;
 
-static constexpr bool SBUS_INVERTED = true; // standard inverted SBUS; change if receiver output is non-inverted
+// MC8RE-V2 requires hardware SBUS inversion (NPN stage). The signal at GPIO16
+// is therefore normal UART polarity; do not apply a second software inversion.
+static constexpr bool SBUS_INVERTED = false;
 static constexpr bool MIX_SWITCH_ENABLED = false;
 static constexpr bool POWER_RELAY_ACTIVE_LOW = true;
 static constexpr uint8_t PCA_ADDRESS = 0x40;
@@ -971,6 +975,9 @@ void setup() {
   Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN, 100000);
   pcaReady = pca.begin();
   if (pcaReady) {
+    // PCA9685 VCC is wired to regulated 5V. Use push-pull outputs so PWM HIGH
+    // is a 5V logic level for the RC throttle/reverse and actuator relay modules.
+    pca.setOutputMode(true);
     pca.setPWMFreq(PWM_FREQUENCY_HZ);
     delay(10);
     for (uint8_t i = 0; i < 4; ++i) pca.setPWM(i, 0, pulseToTicks(1500));
@@ -990,7 +997,7 @@ void setup() {
   Serial.println();
   Serial.println("LittleRobot started");
   Serial.printf("AP: %s | IP: %s\n", AP_SSID, WiFi.softAPIP().toString().c_str());
-  Serial.printf("PCA9685: %s | LittleFS: %s | SBUS inverted: %s | STEP/DIR: %s\n",
+  Serial.printf("PCA9685: %s (5V push-pull) | LittleFS: %s | SBUS UART invert: %s (external NPN stage required) | STEP/DIR: %s\n",
                 pcaReady ? "OK" : "NOT FOUND",
                 fsReady ? "OK" : "NOT MOUNTED",
                 SBUS_INVERTED ? "yes" : "no",
