@@ -22,6 +22,16 @@ static constexpr bool MIX_SWITCH_ENABLED = false;
 static constexpr bool POWER_RELAY_ACTIVE_LOW = true;
 static constexpr uint8_t PCA_ADDRESS = 0x40;
 static constexpr uint16_t PWM_FREQUENCY_HZ = 50;
+
+// PCA9685 channel assignment: three RC-to-throttle/reverse converters
+// (left track, right track, brush) and one 2CH RC PWM relay for the actuator.
+enum PcaOutput : uint8_t {
+  PWM_LEFT_TRACK = 0,
+  PWM_RIGHT_TRACK = 1,
+  PWM_ACTUATOR = 2,
+  PWM_BRUSH = 3,
+  PWM_OUTPUT_COUNT = 4
+};
 static constexpr uint32_t SBUS_TIMEOUT_MS = 100;
 static constexpr uint32_t WIFI_COMMAND_TIMEOUT_MS = 600;
 static constexpr uint32_t CONTROL_TICK_MS = 20;
@@ -68,7 +78,7 @@ float wifiBrush = 0.0f;
 float wifiActuator = 0.0f;
 uint32_t lastWifiCommandMs = 0;
 
-uint16_t outputPulse[4] = {1500, 1500, 1500, 1500};
+uint16_t outputPulse[PWM_OUTPUT_COUNT] = {1500, 1500, 1500, 1500};
 uint32_t lastControlTickMs = 0;
 uint32_t lastStatusLogMs = 0;
 
@@ -124,7 +134,7 @@ details summary{cursor:pointer;font-weight:650} .dangerText{color:#fca5a5}
 </style></head><body>
 <div class="top"><div><h1>LittleRobot</h1><div class="small">SBUS · PCA9685 · Wi-Fi</div></div><span class="pill"><i id="wifiLamp" class="lamp on"></i>Wi-Fi</span></div>
 <div class="card"><div class="row"><b>Состояние</b><span id="mixBadge" class="pill">MIX TX</span></div>
-<div class="statusgrid" style="margin-top:10px"><div><span class="small">SBUS</span><br><b id="sbus">Нет сигнала</b></div><div><span class="small">Питание модулей</span><br><b id="power">ВЫКЛ</b></div><div><span class="small">Источник</span><br><b id="sourceLabel">Радиопульт</b></div><div><span class="small">Режим</span><br><b id="runMode">Ручное управление</b></div></div></div>
+<div class="statusgrid" style="margin-top:10px"><div><span class="small">SBUS</span><br><b id="sbus">Нет сигнала</b></div><div><span class="small">Питание модулей</span><br><b id="power">ВЫКЛ</b></div><div><span class="small">Источник</span><br><b id="sourceLabel">Радиопульт</b></div><div><span class="small">Режим</span><br><b id="runMode">Ручное управление</b></div><div><span class="small">Актуатор</span><br><b id="actuatorState">ГОТОВ</b></div></div></div>
 <div class="card"><h2>Управление</h2>
 <div class="row"><label for="source">Источник команд</label><select id="source" onchange="setSource(this.value)"><option value="rc">Радиопульт SBUS</option><option value="wifi">Телефон Wi-Fi</option></select></div>
 <div class="axis"><label><span>Газ</span><b id="throttleVal">0%</b></label><input id="throttle" type="range" min="-100" max="100" value="0" oninput="setAxis('throttle',this.value)"></div>
@@ -137,12 +147,12 @@ details summary{cursor:pointer;font-weight:650} .dangerText{color:#fca5a5}
 <div class="card"><h2>Запись и воспроизведение</h2><div class="row"><input id="routeName" placeholder="Название маршрута" style="flex:1;min-width:0"><button class="danger" onclick="startRecord()">● REC</button></div>
 <div class="row" style="margin-top:9px"><span class="small" id="recState">Запись не ведётся</span><button onclick="stopRecord()">■ Завершить запись</button><button onclick="stopPlay()">Стоп PLAY</button></div>
 <div id="records" style="margin-top:8px"><div class="small">Загрузка записей…</div></div>
-<div class="small" style="margin-top:8px">Записываются четыре итоговых PWM-канала с шагом 20 мс. Воспроизведение требует включённого питания и активной связи с оператором.</div></div>
+<div class="small" style="margin-top:8px">PWM 0 — левая гусеница · PWM 1 — правая · PWM 2 — актуатор через 2CH PWM-реле · PWM 3 — щётка. Записываются все четыре итоговых сигнала с шагом 20 мс. Воспроизведение требует включённого питания и активной связи с оператором.</div></div>
 <div class="card"><details><summary>Настройки</summary><div style="margin-top:12px">
 <div class="row"><label>Микширование</label><select id="mix" onchange="saveSettings()"><option value="tx">MIX пульта</option><option value="esp">MIX ESP32</option></select></div>
 <div class="axis"><label><span>Нейтральная зона ходовых</span><b id="deadVal">50 мкс</b></label><input id="deadzone" type="range" min="0" max="150" step="5" value="50" oninput="deadVal.textContent=this.value+' мкс'" onchange="saveSettings()"></div>
 <div class="axis"><label><span>Чувствительность руля</span><b id="sensVal">100%</b></label><input id="sensitivity" type="range" min="25" max="200" step="5" value="100" oninput="sensVal.textContent=this.value+'%'" onchange="saveSettings()"></div>
-<div class="small">MIX TX передаёт CH1/CH2 напрямую на левую/правую гусеницу. MIX ESP использует CH1 как газ и CH2 как поворот.</div>
+<div class="small">MIX TX передаёт CH1/CH2 напрямую на левую/правую гусеницу. MIX ESP использует CH1 как газ и CH2 как поворот. CH3 управляет щёткой, CH4 — актуатором.</div>
 <div id="invertList" style="margin-top:10px"><label><input class="invert" type="checkbox"> Инверсия левой гусеницы</label><br><label><input class="invert" type="checkbox"> Инверсия правой гусеницы</label><br><label><input class="invert" type="checkbox"> Инверсия актуатора</label><br><label><input class="invert" type="checkbox"> Инверсия щётки</label></div><button class="full primary" style="margin-top:10px" onclick="saveSettings()">Сохранить настройки</button>
 </div></details></div>
 <div class="card"><h2>Диагностика</h2><div class="small" id="diag">Ожидание данных…</div><div id="channels" class="small" style="margin-top:8px"></div><div id="outputs" class="small" style="margin-top:8px"></div></div>
@@ -173,6 +183,7 @@ document.getElementById('sourceLabel').textContent=source==='rc'?'Радиопу
 document.getElementById('mixBadge').textContent=s.mix==='esp'?'● MIX ESP32':'● MIX TX';
 document.getElementById('mixBadge').style.color=s.mix==='esp'?'#4ade80':'#93c5fd';
 document.getElementById('runMode').textContent=s.playing?'ВОСПРОИЗВЕДЕНИЕ':s.recording?'ЗАПИСЬ':'Ручное управление';
+const actuatorEl=document.getElementById('actuatorState');actuatorEl.textContent=s.actuatorLocked?'БЛОКИРОВКА':s.actuatorActive?'ДВИЖЕТСЯ':'ГОТОВ';actuatorEl.style.color=s.actuatorLocked?'#fca5a5':s.actuatorActive?'#fbbf24':'#4ade80';
 document.getElementById('recState').textContent=s.recording?'● Идёт запись':'Запись не ведётся';if(!settingsLoaded){document.getElementById('mix').value=s.mix;document.getElementById('deadzone').value=s.deadzone;document.getElementById('deadVal').textContent=s.deadzone+' мкс';document.getElementById('sensitivity').value=s.sensitivity;document.getElementById('sensVal').textContent=s.sensitivity+'%';document.querySelectorAll('.invert').forEach((x,i)=>x.checked=!!s.invert[i]);settingsLoaded=true;}
 document.getElementById('diag').textContent='Кадров SBUS: '+s.sbusFrames+' · PCA9685: '+(s.pca?'OK':'ОШИБКА')+' · Свободно LittleFS: '+s.fsFree+' байт';
 document.getElementById('channels').textContent='SBUS CH1–CH8: '+s.channels.slice(0,8).join(' / ');
@@ -205,11 +216,11 @@ void writePwmChannel(uint8_t channel, uint16_t pulseUs) {
 }
 
 void writeAllOutputs() {
-  for (uint8_t i = 0; i < 4; ++i) writePwmChannel(i, outputPulse[i]);
+  for (uint8_t i = 0; i < PWM_OUTPUT_COUNT; ++i) writePwmChannel(i, outputPulse[i]);
 }
 
 void setNeutralOutputs() {
-  for (uint8_t i = 0; i < 4; ++i) outputPulse[i] = pulseCenter[i];
+  for (uint8_t i = 0; i < PWM_OUTPUT_COUNT; ++i) outputPulse[i] = pulseCenter[i];
   writeAllOutputs();
 }
 
@@ -411,7 +422,7 @@ bool inputsNeutral() {
 }
 
 void enforceActuatorLimit(uint16_t &pulse, bool duringPlayback) {
-  uint16_t center = pulseCenter[2];
+  uint16_t center = pulseCenter[PWM_ACTUATOR];
   bool moving = abs((int)pulse - (int)center) > 45;
   uint32_t now = millis();
 
@@ -473,11 +484,14 @@ void calculateManualOutputs() {
     right = constrain(throttle - turn, -1.0f, 1.0f);
   }
 
-  outputPulse[0] = normalizedToPulse(0, left, true);
-  outputPulse[1] = normalizedToPulse(1, right, true);
-  outputPulse[2] = normalizedToPulse(2, actuator, false);
-  outputPulse[3] = normalizedToPulse(3, brush, false);
-  enforceActuatorLimit(outputPulse[2], false);
+  outputPulse[PWM_LEFT_TRACK] = normalizedToPulse(PWM_LEFT_TRACK, left, true);
+  outputPulse[PWM_RIGHT_TRACK] = normalizedToPulse(PWM_RIGHT_TRACK, right, true);
+  outputPulse[PWM_ACTUATOR] = normalizedToPulse(PWM_ACTUATOR, actuator, false);
+  outputPulse[PWM_BRUSH] = normalizedToPulse(PWM_BRUSH, brush, false);
+
+  // PWM 2 drives the 2-channel RC relay module. It receives one servo PWM
+  // signal: low = one direction, center = stop, high = the opposite direction.
+  enforceActuatorLimit(outputPulse[PWM_ACTUATOR], false);
   writeAllOutputs();
 }
 
@@ -541,7 +555,7 @@ void recordTick() {
 
   RouteFrame frame{};
   frame.tMs = now - recordStartMs;
-  for (uint8_t i = 0; i < 4; ++i) frame.pulse[i] = outputPulse[i];
+  for (uint8_t i = 0; i < PWM_OUTPUT_COUNT; ++i) frame.pulse[i] = outputPulse[i];
   if (recordFile.write((const uint8_t *)&frame, sizeof(frame)) != sizeof(frame)) {
     stopRecording();
     return;
@@ -604,8 +618,8 @@ void playbackTick() {
   uint32_t elapsed = millis() - playbackStartMs;
   if (elapsed < playbackFrame.tMs) return;
 
-  for (uint8_t i = 0; i < 4; ++i) outputPulse[i] = clampPulse(playbackFrame.pulse[i]);
-  enforceActuatorLimit(outputPulse[2], true);
+  for (uint8_t i = 0; i < PWM_OUTPUT_COUNT; ++i) outputPulse[i] = clampPulse(playbackFrame.pulse[i]);
+  enforceActuatorLimit(outputPulse[PWM_ACTUATOR], true);
   writeAllOutputs();
   if (!playing) return;
 
@@ -630,6 +644,8 @@ void handleStatus() {
   doc["fs"] = fsReady;
   doc["fsFree"] = fsReady ? LittleFS.totalBytes() - LittleFS.usedBytes() : 0;
   doc["power"] = powerEnabled;
+  doc["actuatorActive"] = actuatorActive;
+  doc["actuatorLocked"] = actuatorLocked;
   doc["recording"] = recording;
   doc["playing"] = playing;
   doc["source"] = controlSource;
