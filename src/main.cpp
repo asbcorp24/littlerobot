@@ -108,7 +108,7 @@ uint32_t actuatorNeutralSinceMs = 0;
 #pragma pack(push, 1)
 struct RouteHeader {
   char magic[4];       // "LRB1"
-  uint16_t version;    // 1
+  uint16_t version;    // 1 = legacy PWM-only, 2 = PWM + STEP/DIR
   uint16_t reserved;
   char title[32];
 };
@@ -298,7 +298,7 @@ void updateStepper(float command) {
   ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 512);
   ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
   stepperRunning = true;
-  stepperCommand = (int16_t)constrain(lroundf(shaped * 1000.0f), -1000L, 1000L);
+  stepperCommand = (int16_t)constrain(lroundf(command * 1000.0f), -1000L, 1000L);
 }
 
 void setNeutralOutputs() {
@@ -705,6 +705,7 @@ void stopPlayback(bool neutralize = true) {
 
 String latestRouteFile() {
   if (!fsReady) return "";
+  if (currentRecordName.length() && LittleFS.exists("/" + currentRecordName)) return currentRecordName;
   File root = LittleFS.open("/");
   if (!root) return "";
   String best = "";
