@@ -198,8 +198,10 @@ void relayWrite(int pin, bool on, bool activeLow) {
   digitalWrite(pin, (on == activeLow) ? LOW : HIGH);
 }
 
-void setPcaOutputEnable(bool enabled) {
-  digitalWrite(PCA_OE_PIN, enabled ? LOW : HIGH);
+// PCA9685 OE is active-low and must remain asserted permanently.
+// Motor power is isolated independently by POWER_RELAY_PIN.
+void setPcaOutputEnable(bool /*enabled*/) {
+  digitalWrite(PCA_OE_PIN, LOW);
 }
 
 uint16_t clampPulse(uint16_t pulse) {
@@ -232,11 +234,9 @@ void setPowerEnabled(bool enabled) {
     relayWrite(POWER_RELAY_PIN, false, POWER_RELAY_ACTIVE_LOW);
     powerEnabled = false;
     actuatorActive = false;
-    setPcaOutputEnable(false);
     return;
   }
   setNeutralOutputs();
-  setPcaOutputEnable(true);
   delay(100);
   relayWrite(POWER_RELAY_PIN, true, POWER_RELAY_ACTIVE_LOW);
   powerEnabled = true;
@@ -805,7 +805,7 @@ void setup() {
   delay(100);
 
   pinMode(PCA_OE_PIN, OUTPUT);
-  digitalWrite(PCA_OE_PIN, HIGH); // hard disable PCA outputs during boot
+  digitalWrite(PCA_OE_PIN, LOW); // PCA9685 outputs stay enabled permanently
 
   pinMode(POWER_RELAY_PIN, OUTPUT);
   relayWrite(POWER_RELAY_PIN, false, POWER_RELAY_ACTIVE_LOW);
@@ -837,7 +837,7 @@ void setup() {
                 pcaReady ? "OK" : "NOT FOUND",
                 fsReady ? "OK" : "NOT MOUNTED",
                 SBUS_INVERTED ? "yes" : "no");
-  Serial.println("Outputs remain disabled until operator enables power.");
+  Serial.println("PCA PWM outputs are always enabled; motor power relay remains OFF until operator enables it.");
 }
 
 void loop() {
