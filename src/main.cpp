@@ -30,7 +30,7 @@ static constexpr uint8_t PCA_ADDRESS = 0x40;
 static constexpr uint16_t PWM_FREQUENCY_HZ = 50;
 
 // PCA9685 has 16 independent PWM channels.
-// PCA PWM1-PWM8 mirror SBUS CH1-CH8; PCA PWM16 is reserved for motor power.
+// SBUS CH1-CH8 map to PCA PWM1-PWM8; PCA PWM16 is reserved for motor power.
 static constexpr uint8_t PCA_CHANNEL_COUNT = 16;
 static constexpr uint16_t PCA_SPARE_NEUTRAL_US = 1500;
 static constexpr uint32_t SBUS_TIMEOUT_MS = 100;
@@ -244,10 +244,6 @@ void writePwmChannel(uint8_t channel, uint16_t pulseUs) {
   else pca.setPWM(channel, 0, pulseToTicks(clampPulse(pulseUs)));
 }
 
-// One-based SBUS CH3,4,6,8,9..15; CH16 has no spare PCA output.
-static constexpr uint8_t mirrorChannels[] = {2,3,5,7,8,9,10,11,12,13,14};
-static uint16_t mirrorPulse[11] = {};
-static uint32_t lastMirrorMs = 0;
 float sbusNormalized(uint8_t channel);
 void writeAllOutputs() {
   for (uint8_t i = 0; i < PWM_OUTPUT_COUNT; ++i) writePwmChannel(i, outputPulse[i]);
@@ -397,7 +393,7 @@ bool parseSbusFrame() {
   sbusFailsafe = flags & 0x08;
   lastSbusFrameMs = millis();
   ++sbusFrameCount;
-  sbusValid = !sbusFailsafe;
+  sbusValid = !sbusFailsafe && !sbusFrameLost;
   return true;
 }
 
@@ -446,7 +442,7 @@ uint16_t normalizedToPulse(uint8_t output, float value, bool useDeadzone) {
 }
 
 bool controlFresh() {
-  if (controlSource == "rc") return sbusValid && (millis() - lastSbusFrameMs <= SBUS_TIMEOUT_MS);
+  if (controlSource == "rc") return sbusValid && !sbusFrameLost && (millis() - lastSbusFrameMs <= SBUS_TIMEOUT_MS);
   return wifiCommandSeen && (millis() - lastWifiCommandMs <= WIFI_COMMAND_TIMEOUT_MS);
 }
 
@@ -910,7 +906,7 @@ void setup() {
   pcaReady = pca.begin();
   if (pcaReady) {
     // PCA9685 VCC is wired to regulated 5V. Use push-pull outputs so PWM HIGH
-    // is a 5V logic level for the RC throttle/reverse and actuator relay modules.
+    // is a 5V logic level for the external PWM input modules.
     pca.setOutputMode(true);
     pca.setPWMFreq(PWM_FREQUENCY_HZ);
     delay(10);
