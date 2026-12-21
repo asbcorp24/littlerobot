@@ -20,8 +20,8 @@ static constexpr int PCA_OE_PIN = 23;       // HIGH disables PCA9685 outputs
 static constexpr int MIX_SWITCH_PIN = 13;   // optional: LOW = ESP mix, HIGH = TX mix
 static constexpr int STEPPER_STEP_PIN = 25; // through TXS0108E to driver STEP
 static constexpr int STEPPER_DIR_PIN = 26;  // through TXS0108E to driver DIR
-static constexpr bool STEPPER_DIR_INVERT = false
-// GPIO14 is now unused; motor power command is on PCA9685 PWM15.
+static constexpr bool STEPPER_DIR_INVERT = false;
+// GPIO14 is free; motor power command is on PCA9685 PWM16.
 
 // MC8RE-V2 SBUS is inverted. Use the ESP32 UART peripheral's hardware RX
 // inversion (Arduino HardwareSerial begin() invert argument); no external NPN
@@ -42,7 +42,7 @@ static constexpr uint32_t WIFI_COMMAND_TIMEOUT_MS = 600;
 static constexpr uint32_t CONTROL_TICK_MS = 20;
 static constexpr uint32_t RECORD_INTERVAL_MS = 250; // 4 recorded frames per second
 static constexpr uint32_t STEPPER_MIN_HZ = 80;
-static constexpr uint32_t STEPPER_MAX_HZ = 1500
+static constexpr uint32_t STEPPER_MAX_HZ = 1500;
 static constexpr uint16_t RECORD_SWITCH_LOW_US = 1475;
 static constexpr uint16_t RECORD_SWITCH_HIGH_US = 1525;
 static constexpr size_t MAX_ROUTE_BYTES = 512 * 1024;
