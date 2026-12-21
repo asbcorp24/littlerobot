@@ -6,12 +6,11 @@
 #include <Preferences.h>
 #include <ArduinoJson.h>
 #include <Adafruit_PWMServoDriver.h>
-#include <driver/ledc.h>
 
 // LittleRobot: ESP32-WROOM-32 + Microzone MC8RE-V2 SBUS + TXS0108E + PCA9685.
 // SBUS is connected directly to GPIO16; ESP32 UART2 performs hardware RX inversion.
 // TXS0108E: A/LV=3.3V (ESP32), B/HV=5V (PCA9685 and STEP/DIR inputs).
-// PCA outputs: 0 left track, 1 right track, 2 actuator, 3 brush.
+// SBUS CH1-CH8 map one-to-one to PCA9685 PWM1-PWM8 (zero-based channels 0-7).
 
 static constexpr int SBUS_RX_PIN = 16;
 static constexpr int I2C_SDA_PIN = 21; // TXS0108E A1/LV1 -> B1/HV1 -> PCA9685 SDA
@@ -19,37 +18,25 @@ static constexpr int I2C_SCL_PIN = 22; // TXS0108E A2/LV2 -> B2/HV2 -> PCA9685 S
 static constexpr int PCA_OE_PIN = 23;       // HIGH disables PCA9685 outputs
 static constexpr int MIX_SWITCH_PIN = 13;   // optional: LOW = ESP mix, HIGH = TX mix
 // GPIO14 is now unused; motor power command is on PCA9685 PWM15.
-static constexpr int STEPPER_STEP_PIN = 25; // TXS0108E A3/LV3 -> B3/HV3 -> driver STEP
-static constexpr int STEPPER_DIR_PIN = 26;  // TXS0108E A4/LV4 -> B4/HV4 -> driver DIR
-static constexpr bool STEPPER_DIR_INVERT = false;
 
 // MC8RE-V2 SBUS is inverted. Use the ESP32 UART peripheral's hardware RX
 // inversion (Arduino HardwareSerial begin() invert argument); no external NPN
 // transistor is fitted. Keep this enabled only for direct SBUS -> GPIO16 wiring.
 static constexpr bool SBUS_INVERTED = true;
 static constexpr bool MIX_SWITCH_ENABLED = false;
-static constexpr uint8_t PWM_POWER = 15;
+static constexpr uint8_t PWM_POWER = 15; // PCA PWM16: 2000 us ON, full LOW OFF
+static constexpr uint8_t PWM_OUTPUT_COUNT = 8; // Receiver has only 8 SBUS channels
 static constexpr uint8_t PCA_ADDRESS = 0x40;
 static constexpr uint16_t PWM_FREQUENCY_HZ = 50;
 
 // PCA9685 has 16 independent PWM channels.
-// Channels 0-3 retain mechanism commands; 4-14 mirror remaining SBUS channels.
-// PWM15 is the motor power command (2000 us ON, full LOW OFF).
-enum PcaOutput : uint8_t {
-  PWM_LEFT_TRACK = 0,
-  PWM_RIGHT_TRACK = 1,
-  PWM_ACTUATOR = 2,
-  PWM_BRUSH = 3,
-  PWM_OUTPUT_COUNT = 4
-};
+// PCA PWM1-PWM8 mirror SBUS CH1-CH8; PCA PWM16 is reserved for motor power.
 static constexpr uint8_t PCA_CHANNEL_COUNT = 16;
 static constexpr uint16_t PCA_SPARE_NEUTRAL_US = 1500;
 static constexpr uint32_t SBUS_TIMEOUT_MS = 100;
 static constexpr uint32_t WIFI_COMMAND_TIMEOUT_MS = 600;
 static constexpr uint32_t CONTROL_TICK_MS = 20;
 static constexpr uint32_t RECORD_INTERVAL_MS = 250; // 4 recorded frames per second
-static constexpr uint32_t ACTUATOR_MAX_MS = 10000;
-static constexpr uint32_t ACTUATOR_NEUTRAL_MS = 500;
 static constexpr uint16_t RECORD_SWITCH_LOW_US = 1475;
 static constexpr uint16_t RECORD_SWITCH_HIGH_US = 1525;
 static constexpr uint32_t STEPPER_MIN_HZ = 80;
@@ -91,33 +78,21 @@ uint16_t pulseMax[4] = {2000, 2000, 2000, 2000};
 
 float wifiThrottle = 0.0f;
 float wifiSteering = 0.0f;
-float wifiBrush = 0.0f;
-float wifiActuator = 0.0f;
-float wifiStepper = 0.0f;
+uint16_t wifiChannelPulse[6] = {1500, 1500, 1500, 1500, 1500, 1500}; // CH3-CH8 in Wi-Fi mode
+uint8_t channelMode[6] = {0, 0, 0, 0, 0, 0}; // 0 = 3-position switch, 1 = rotary dial
 uint32_t lastWifiCommandMs = 0;
-
-bool stepperReady = false;
-bool stepperRunning = false;
-bool stepperDirForward = true;
-bool stepperDirInitialized = false;
-int16_t stepperCommand = 0;
 bool rcRecordSwitchArmed = false;
 int8_t rcRecordSwitchPosition = 0; // -1 record, 0 stop/arm, +1 playback
 
-uint16_t outputPulse[PWM_OUTPUT_COUNT] = {1500, 1500, 1500, 1500};
+uint16_t outputPulse[PWM_OUTPUT_COUNT] = {1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500};
 uint32_t lastControlTickMs = 0;
 uint32_t lastStatusLogMs = 0;
 
-bool actuatorActive = false;
-bool actuatorLocked = false;
-uint32_t actuatorStartMs = 0;
-bool actuatorNeutralTiming = false;
-uint32_t actuatorNeutralSinceMs = 0;
 
 #pragma pack(push, 1)
 struct RouteHeader {
   char magic[4];       // "LRB1"
-  uint16_t version;    // 1 = legacy PWM-only, 2 = PWM + STEP/DIR
+  uint16_t version;    // 1 = 4 PWM, 2 = 4 PWM + STEP/DIR, 3 = 8 PWM
   uint16_t reserved;
   char title[32];
 };
@@ -125,10 +100,14 @@ struct RouteFrameV1 {
   uint32_t tMs;
   uint16_t pulse[4];
 };
-struct RouteFrame {
+struct RouteFrameV2 {
   uint32_t tMs;
   uint16_t pulse[4];
   int16_t stepper;
+};
+struct RouteFrame {
+  uint32_t tMs;
+  uint16_t pulse[8];
 };
 #pragma pack(pop)
 
@@ -278,19 +257,6 @@ static constexpr uint8_t mirrorChannels[] = {2,3,5,7,8,9,10,11,12,13,14};
 static uint16_t mirrorPulse[11] = {};
 static uint32_t lastMirrorMs = 0;
 float sbusNormalized(uint8_t channel);
-void updateMirrorOutputs() {
-  uint32_t now = millis();
-  if (now - lastMirrorMs < 20) return;
-  lastMirrorMs = now;
-  bool valid = powerEnabled && sbusValid && !sbusFailsafe && !sbusFrameLost && now - lastSbusFrameMs <= SBUS_TIMEOUT_MS;
-  for (uint8_t i=0; i<11; ++i) {
-    uint16_t us = valid ? (uint16_t)lroundf(1500.0f + 500.0f*sbusNormalized(mirrorChannels[i])) : 1500;
-    if (mirrorPulse[i] != us) { writePwmChannel(i+4, us); mirrorPulse[i]=us; }
-  }
-}
-void clearMirrorOutputs() {
-  for (uint8_t i=0; i<11; ++i) { writePwmChannel(i+4,1500); mirrorPulse[i]=1500; }
-}
 void writeAllOutputs() {
   for (uint8_t i = 0; i < PWM_OUTPUT_COUNT; ++i) writePwmChannel(i, outputPulse[i]);
 }
@@ -352,9 +318,10 @@ void updateStepper(float command) {
 }
 
 void setNeutralOutputs() {
-  for (uint8_t i = 0; i < PWM_OUTPUT_COUNT; ++i) outputPulse[i] = pulseCenter[i];
+  for (uint8_t i = 0; i < PWM_OUTPUT_COUNT; ++i) {
+    outputPulse[i] = (i < 2) ? pulseCenter[i] : PCA_SPARE_NEUTRAL_US;
+  }
   writeAllOutputs();
-  stopStepper();
 }
 
 void setPowerEnabled(bool enabled) {
@@ -362,10 +329,7 @@ void setPowerEnabled(bool enabled) {
   if (!enabled) {
     powerEnabled = false;
     writePwmChannel(PWM_POWER, 0);
-    clearMirrorOutputs();
     setNeutralOutputs();
-    actuatorActive = false;
-    stopStepper();
     return;
   }
   setNeutralOutputs();
@@ -429,6 +393,10 @@ void loadSettings() {
     if (pulseMin[i] >= pulseCenter[i]) pulseMin[i] = pulseCenter[i] - 100;
     if (pulseMax[i] <= pulseCenter[i]) pulseMax[i] = pulseCenter[i] + 100;
   }
+  for (uint8_t i = 0; i < 6; ++i) {
+    String k = "chMode" + String(i + 3);
+    channelMode[i] = constrain(prefs.getUChar(k.c_str(), 0), 0, 1);
+  }
 }
 
 void saveSettingsFromJson(JsonDocument &doc) {
@@ -448,6 +416,14 @@ void saveSettingsFromJson(JsonDocument &doc) {
     k = "pmin" + String(i); prefs.putUShort(k.c_str(), pulseMin[i]);
     k = "pcen" + String(i); prefs.putUShort(k.c_str(), pulseCenter[i]);
     k = "pmax" + String(i); prefs.putUShort(k.c_str(), pulseMax[i]);
+  }
+  if (doc["channelModes"].is<JsonArray>()) {
+    JsonArray modes = doc["channelModes"].as<JsonArray>();
+    for (uint8_t i = 0; i < 6 && i < modes.size(); ++i) {
+      channelMode[i] = constrain(modes[i].as<int>(), 0, 1);
+      String k = "chMode" + String(i + 3);
+      prefs.putUChar(k.c_str(), channelMode[i]);
+    }
   }
 }
 
@@ -538,94 +514,56 @@ bool controlFresh() {
 
 bool playbackOperatorOverride() {
   if (controlSource == "rc") {
-    const uint8_t motionChannels[] = {0, 1, 4, 6, 7}; // CH1, CH2, CH5, CH7, CH8
-    for (uint8_t ch : motionChannels) if (fabsf(sbusNormalized(ch)) > 0.15f) return true;
-    return false; // CH6 is the record/play selector
+    for (uint8_t ch = 0; ch < 8; ++ch) {
+      if (ch == 5) continue; // CH6 is the record/play selector
+      if (fabsf(sbusNormalized(ch)) > 0.15f) return true;
+    }
+    return false;
   }
-  return fabsf(wifiThrottle) > 0.15f || fabsf(wifiSteering) > 0.15f ||
-         fabsf(wifiBrush) > 0.15f || fabsf(wifiActuator) > 0.15f || fabsf(wifiStepper) > 0.15f;
+  if (fabsf(wifiThrottle) > 0.15f || fabsf(wifiSteering) > 0.15f) return true;
+  for (uint8_t i = 0; i < 6; ++i) {
+    if (i == 3) continue; // CH6 is reserved for RC record/play selection
+    if (abs((int)wifiChannelPulse[i] - 1500) > 100) return true;
+  }
+  return false;
 }
 
 bool inputsNeutral() {
   if (controlSource == "rc") {
-    const uint8_t motionChannels[] = {0, 1, 4, 6, 7};
-    for (uint8_t ch : motionChannels) if (fabsf(sbusNormalized(ch)) > 0.08f) return false;
+    for (uint8_t ch = 0; ch < 8; ++ch) {
+      if (ch == 5) continue;
+      if (fabsf(sbusNormalized(ch)) > 0.08f) return false;
+    }
     return true;
   }
-  return fabsf(wifiThrottle) < 0.08f && fabsf(wifiSteering) < 0.08f &&
-         fabsf(wifiBrush) < 0.08f && fabsf(wifiActuator) < 0.08f && fabsf(wifiStepper) < 0.08f;
+  if (fabsf(wifiThrottle) >= 0.08f || fabsf(wifiSteering) >= 0.08f) return false;
+  for (uint8_t i = 0; i < 6; ++i) if (abs((int)wifiChannelPulse[i] - 1500) > 40) return false;
+  return true;
 }
 
-void enforceActuatorLimit(uint16_t &pulse, bool duringPlayback) {
-  uint16_t center = pulseCenter[PWM_ACTUATOR];
-  bool moving = abs((int)pulse - (int)center) > 45;
-  uint32_t now = millis();
-
-  if (!moving) {
-    actuatorActive = false;
-    if (actuatorLocked) {
-      if (!actuatorNeutralTiming) {
-        actuatorNeutralTiming = true;
-        actuatorNeutralSinceMs = now;
-      } else if (now - actuatorNeutralSinceMs >= ACTUATOR_NEUTRAL_MS) {
-        actuatorLocked = false;
-        actuatorNeutralTiming = false;
-      }
-    }
-    return;
-  }
-
-  actuatorNeutralTiming = false;
-  if (actuatorLocked) {
-    pulse = center;
-    return;
-  }
-  if (!actuatorActive) {
-    actuatorActive = true;
-    actuatorStartMs = now;
-  } else if (now - actuatorStartMs >= ACTUATOR_MAX_MS) {
-    actuatorLocked = true;
-    actuatorActive = false;
-    pulse = center;
-    if (duringPlayback) {
-      playing = false;
-      if (playbackFile) playbackFile.close();
-      playbackHasFrame = false;
-      setNeutralOutputs();
-      setPowerEnabled(false);
-    }
-  }
+uint16_t sbusToPulse(uint8_t channel) {
+  if (channel >= 8) return 1500;
+  const int raw = sbusChannels[channel];
+  return (uint16_t)constrain(1000 + (raw - 172) * 1000 / 1639, 1000, 2000);
 }
 
 void calculateManualOutputs() {
-  float left = 0, right = 0, brush = 0, actuator = 0, stepper = 0;
   if (controlSource == "rc") {
-    left = sbusNormalized(0);       // CH1 -> left track
-    right = sbusNormalized(1);      // CH2 -> right track
-    // CH3 and CH4 are intentionally ignored.
-    actuator = sbusNormalized(4);   // CH5 -> actuator
-    brush = sbusNormalized(6);      // CH7 -> brush
-    stepper = sbusNormalized(7);    // CH8 -> STEP/DIR
+    outputPulse[0] = normalizedToPulse(0, sbusNormalized(0), true);
+    outputPulse[1] = normalizedToPulse(1, sbusNormalized(1), true);
+    for (uint8_t i = 2; i < PWM_OUTPUT_COUNT; ++i) outputPulse[i] = sbusToPulse(i);
   } else {
-    float throttle = wifiThrottle;
-    float steering = wifiSteering;
-    brush = wifiBrush;
-    actuator = wifiActuator;
-    stepper = wifiStepper;
-    left = throttle;
-    right = steering;
+    float left = wifiThrottle;
+    float right = wifiSteering;
     if (mixModeIsEsp()) {
-      float turn = steering * ((float)steeringSensitivity / 100.0f);
-      left = constrain(throttle + turn, -1.0f, 1.0f);
-      right = constrain(throttle - turn, -1.0f, 1.0f);
+      float turn = wifiSteering * ((float)steeringSensitivity / 100.0f);
+      left = constrain(wifiThrottle + turn, -1.0f, 1.0f);
+      right = constrain(wifiThrottle - turn, -1.0f, 1.0f);
     }
+    outputPulse[0] = normalizedToPulse(0, left, true);
+    outputPulse[1] = normalizedToPulse(1, right, true);
+    for (uint8_t i = 0; i < 6; ++i) outputPulse[i + 2] = constrain(wifiChannelPulse[i], 1000, 2000);
   }
-  outputPulse[PWM_LEFT_TRACK] = normalizedToPulse(PWM_LEFT_TRACK, left, true);
-  outputPulse[PWM_RIGHT_TRACK] = normalizedToPulse(PWM_RIGHT_TRACK, right, true);
-  outputPulse[PWM_ACTUATOR] = normalizedToPulse(PWM_ACTUATOR, actuator, false);
-  outputPulse[PWM_BRUSH] = normalizedToPulse(PWM_BRUSH, brush, false);
-  enforceActuatorLimit(outputPulse[PWM_ACTUATOR], false);
-  updateStepper(stepper);
   writeAllOutputs();
 }
 
@@ -655,7 +593,7 @@ bool startRecording(const String &title) {
 
   memset(&routeHeader, 0, sizeof(routeHeader));
   memcpy(routeHeader.magic, "LRB1", 4);
-  routeHeader.version = 2;
+  routeHeader.version = 3;
   String safeTitle = title;
   safeTitle.trim();
   if (!safeTitle.length()) safeTitle = "Route";
@@ -690,7 +628,6 @@ void recordTick() {
   RouteFrame frame{};
   frame.tMs = now - recordStartMs;
   for (uint8_t i = 0; i < PWM_OUTPUT_COUNT; ++i) frame.pulse[i] = outputPulse[i];
-  frame.stepper = stepperCommand;
   if (recordFile.write((const uint8_t *)&frame, sizeof(frame)) != sizeof(frame)) {
     stopRecording();
     return;
@@ -704,15 +641,22 @@ void recordTick() {
 
 bool readNextPlaybackFrame() {
   if (!playbackFile) { playbackHasFrame = false; return false; }
+  playbackFrame = {};
   if (playbackRouteVersion == 1) {
     if (playbackFile.available() < (int)sizeof(RouteFrameV1)) { playbackHasFrame = false; return false; }
     RouteFrameV1 oldFrame{};
     if (playbackFile.read((uint8_t *)&oldFrame, sizeof(oldFrame)) != sizeof(oldFrame)) { playbackHasFrame = false; return false; }
-    playbackFrame = {};
     playbackFrame.tMs = oldFrame.tMs;
-    for (uint8_t i = 0; i < PWM_OUTPUT_COUNT; ++i) playbackFrame.pulse[i] = oldFrame.pulse[i];
-    playbackFrame.stepper = 0;
+    for (uint8_t i = 0; i < 4; ++i) playbackFrame.pulse[i] = oldFrame.pulse[i];
+    for (uint8_t i = 4; i < 8; ++i) playbackFrame.pulse[i] = 1500;
   } else if (playbackRouteVersion == 2) {
+    if (playbackFile.available() < (int)sizeof(RouteFrameV2)) { playbackHasFrame = false; return false; }
+    RouteFrameV2 oldFrame{};
+    if (playbackFile.read((uint8_t *)&oldFrame, sizeof(oldFrame)) != sizeof(oldFrame)) { playbackHasFrame = false; return false; }
+    playbackFrame.tMs = oldFrame.tMs;
+    for (uint8_t i = 0; i < 4; ++i) playbackFrame.pulse[i] = oldFrame.pulse[i];
+    for (uint8_t i = 4; i < 8; ++i) playbackFrame.pulse[i] = 1500;
+  } else if (playbackRouteVersion == 3) {
     if (playbackFile.available() < (int)sizeof(RouteFrame)) { playbackHasFrame = false; return false; }
     if (playbackFile.read((uint8_t *)&playbackFrame, sizeof(RouteFrame)) != sizeof(RouteFrame)) { playbackHasFrame = false; return false; }
   } else { playbackHasFrame = false; return false; }
@@ -730,7 +674,7 @@ bool startPlayback(const String &fileName) {
   if (!playbackFile) return false;
   RouteHeader header{};
   if (playbackFile.read((uint8_t *)&header, sizeof(header)) != sizeof(header) ||
-      memcmp(header.magic, "LRB1", 4) != 0 || (header.version != 1 && header.version != 2)) {
+      memcmp(header.magic, "LRB1", 4) != 0 || (header.version != 1 && header.version != 2 && header.version != 3)) {
     playbackFile.close();
     return false;
   }
@@ -742,8 +686,6 @@ bool startPlayback(const String &fileName) {
   currentRecordName = path.substring(1);
   playbackStartMs = millis();
   playing = true;
-  actuatorActive = false;
-  actuatorNeutralTiming = false;
   return true;
 }
 
@@ -817,13 +759,8 @@ void playbackTick() {
   if (!playing || !playbackHasFrame) return;
   uint32_t elapsed = millis() - playbackStartMs;
   if (elapsed < playbackFrame.tMs) return;
-
   for (uint8_t i = 0; i < PWM_OUTPUT_COUNT; ++i) outputPulse[i] = clampPulse(playbackFrame.pulse[i]);
-  enforceActuatorLimit(outputPulse[PWM_ACTUATOR], true);
-  updateStepper((float)playbackFrame.stepper / 1000.0f);
   writeAllOutputs();
-  if (!playing) return;
-
   if (!readNextPlaybackFrame()) {
     stopPlayback(true);
     setPowerEnabled(false);
@@ -846,13 +783,8 @@ void handleStatus() {
   doc["fsFree"] = fsReady ? LittleFS.totalBytes() - LittleFS.usedBytes() : 0;
   doc["power"] = powerEnabled;
   doc["powerPwmUs"] = powerEnabled ? 2000 : 0;
-  JsonArray mirrors = doc["mirrorOutputs"].to<JsonArray>();
-  for (uint8_t i=0; i<11; ++i) mirrors.add(mirrorPulse[i]);
-  doc["actuatorActive"] = actuatorActive;
-  doc["actuatorLocked"] = actuatorLocked;
-  doc["stepperReady"] = stepperReady;
-  doc["stepperRunning"] = stepperRunning;
-  doc["stepperCommand"] = stepperCommand;
+  JsonArray modes = doc["channelModes"].to<JsonArray>();
+  for (uint8_t i = 0; i < 6; ++i) modes.add(channelMode[i]);
   doc["rcRecordMode"] = rcRecordSwitchPosition;
   doc["recording"] = recording;
   doc["playing"] = playing;
@@ -863,9 +795,9 @@ void handleStatus() {
   JsonArray inv = doc["invert"].to<JsonArray>();
   for (uint8_t i = 0; i < 4; ++i) inv.add(invertChannel[i]);
   JsonArray channels = doc["channels"].to<JsonArray>();
-  for (uint8_t i = 0; i < 16; ++i) channels.add(sbusChannels[i]);
+  for (uint8_t i = 0; i < 8; ++i) channels.add(sbusChannels[i]);
   JsonArray outputs = doc["outputs"].to<JsonArray>();
-  for (uint8_t i = 0; i < 4; ++i) outputs.add(outputPulse[i]);
+  for (uint8_t i = 0; i < PWM_OUTPUT_COUNT; ++i) outputs.add(outputPulse[i]);
   server.send(200, "application/json", jsonResponse(doc));
 }
 
@@ -881,8 +813,8 @@ void handleRecords() {
         RouteHeader h{};
         file.seek(0);
         if (file.read((uint8_t *)&h, sizeof(h)) == sizeof(h) && memcmp(h.magic, "LRB1", 4) == 0) {
-          uint32_t frameSize = h.version == 1 ? sizeof(RouteFrameV1) : sizeof(RouteFrame);
-          uint32_t frames = (h.version == 1 || h.version == 2) ? (file.size() - sizeof(RouteHeader)) / frameSize : 0;
+          uint32_t frameSize = h.version == 1 ? sizeof(RouteFrameV1) : (h.version == 2 ? sizeof(RouteFrameV2) : sizeof(RouteFrame));
+          uint32_t frames = (h.version == 1 || h.version == 2 || h.version == 3) ? (file.size() - sizeof(RouteHeader)) / frameSize : 0;
           JsonObject item = list.add<JsonObject>();
           item["file"] = name.startsWith("/") ? name.substring(1) : name;
           item["title"] = String(h.title);
@@ -895,6 +827,9 @@ void handleRecords() {
                 RouteFrameV1 lastFrame{};
                 if (file.read((uint8_t *)&lastFrame, sizeof(lastFrame)) == sizeof(lastFrame)) durationMs = lastFrame.tMs;
               } else if (h.version == 2) {
+                RouteFrameV2 lastFrame{};
+                if (file.read((uint8_t *)&lastFrame, sizeof(lastFrame)) == sizeof(lastFrame)) durationMs = lastFrame.tMs;
+              } else if (h.version == 3) {
                 RouteFrame lastFrame{};
                 if (file.read((uint8_t *)&lastFrame, sizeof(lastFrame)) == sizeof(lastFrame)) durationMs = lastFrame.tMs;
               }
@@ -914,9 +849,10 @@ void handleManual() {
   if (!parseBody(doc)) return sendResult(false, "Некорректный JSON");
   wifiThrottle = constrain(doc["throttle"] | 0.0f, -1.0f, 1.0f);
   wifiSteering = constrain(doc["steer"] | 0.0f, -1.0f, 1.0f);
-  wifiBrush = constrain(doc["brush"] | 0.0f, -1.0f, 1.0f);
-  wifiActuator = constrain(doc["actuator"] | 0.0f, -1.0f, 1.0f);
-  wifiStepper = constrain(doc["stepper"] | 0.0f, -1.0f, 1.0f);
+  if (doc["channels"].is<JsonArray>()) {
+    JsonArray channels = doc["channels"].as<JsonArray>();
+    for (uint8_t i = 0; i < 6 && i < channels.size(); ++i) wifiChannelPulse[i] = constrain(channels[i].as<int>(), 1000, 2000);
+  }
   wifiCommandSeen = true;
   lastWifiCommandMs = millis();
   sendResult(true);
@@ -1031,7 +967,6 @@ void setup() {
   digitalWrite(PCA_OE_PIN, LOW); // PCA9685 outputs stay enabled permanently
 
   pinMode(MIX_SWITCH_PIN, INPUT_PULLUP);
-  stepperReady = setupStepper();
 
   Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN, 100000);
   pcaReady = pca.begin();
@@ -1061,19 +996,17 @@ void setup() {
   Serial.println();
   Serial.println("LittleRobot started");
   Serial.printf("AP: %s | IP: %s\n", AP_SSID, WiFi.softAPIP().toString().c_str());
-  Serial.printf("PCA9685: %s (5V push-pull) | LittleFS: %s | SBUS UART hardware RX invert: %s (direct GPIO16) | STEP/DIR: %s\n",
+  Serial.printf("PCA9685: %s (5V push-pull) | LittleFS: %s | SBUS UART hardware RX invert: %s (direct GPIO16)\n",
                 pcaReady ? "OK" : "NOT FOUND",
                 fsReady ? "OK" : "NOT MOUNTED",
-                SBUS_INVERTED ? "yes" : "no",
-                stepperReady ? "OK" : "NOT READY");
-  Serial.println("PCA PWM outputs always enabled; PWM15 power command is LOW until operator enables it.");
+                SBUS_INVERTED ? "yes" : "no");
+  Serial.println("SBUS CH1-CH8 -> PCA PWM1-PWM8; PCA PWM16 power command starts LOW.");
 }
 
 void loop() {
   readSbus();
   server.handleClient();
   updateRcRecordPlaySwitch();
-  updateMirrorOutputs();
 
   uint32_t now = millis();
 
@@ -1102,10 +1035,13 @@ void loop() {
 
   if (now - lastStatusLogMs >= 1000) {
     lastStatusLogMs = now;
-    Serial.printf("SBUS=%d failsafe=%d lost=%d frames=%lu source=%s power=%d rec=%d play=%d CH6=%d PCA=%d STEP=%d DIR=%d out=%u,%u,%u,%u\n",
+    Serial.printf("SBUS=%d failsafe=%d lost=%d frames=%lu CH1-CH8 raw=%u,%u,%u,%u,%u,%u,%u,%u | source=%s power=%d PWM16=%u rec=%d play=%d CH6=%d PCA=%d | PWM1-8=%u,%u,%u,%u,%u,%u,%u,%u\n",
       sbusValid, sbusFailsafe, sbusFrameLost, (unsigned long)sbusFrameCount,
-      controlSource.c_str(), powerEnabled, recording, playing, rcRecordSwitchPosition,
-      pcaReady, stepperCommand, stepperDirForward,
-      outputPulse[0], outputPulse[1], outputPulse[2], outputPulse[3]);
+      sbusChannels[0], sbusChannels[1], sbusChannels[2], sbusChannels[3],
+      sbusChannels[4], sbusChannels[5], sbusChannels[6], sbusChannels[7],
+      controlSource.c_str(), powerEnabled, powerEnabled ? 2000 : 0, recording, playing,
+      rcRecordSwitchPosition, pcaReady,
+      outputPulse[0], outputPulse[1], outputPulse[2], outputPulse[3],
+      outputPulse[4], outputPulse[5], outputPulse[6], outputPulse[7]);
   }
 }
