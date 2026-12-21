@@ -47,6 +47,7 @@ static constexpr uint16_t PCA_SPARE_NEUTRAL_US = 1500;
 static constexpr uint32_t SBUS_TIMEOUT_MS = 100;
 static constexpr uint32_t WIFI_COMMAND_TIMEOUT_MS = 600;
 static constexpr uint32_t CONTROL_TICK_MS = 20;
+static constexpr uint32_t RECORD_INTERVAL_MS = 250; // 4 recorded frames per second
 static constexpr uint32_t ACTUATOR_MAX_MS = 10000;
 static constexpr uint32_t ACTUATOR_NEUTRAL_MS = 500;
 static constexpr uint16_t RECORD_SWITCH_LOW_US = 1475;
@@ -651,7 +652,7 @@ bool startRecording(const String &title) {
 
   currentRecordName = path.substring(1);
   recordStartMs = millis();
-  lastRecordFrameMs = recordStartMs - CONTROL_TICK_MS;
+  lastRecordFrameMs = recordStartMs - RECORD_INTERVAL_MS;
   lastRecordFlushMs = recordStartMs;
   recordFrameCount = 0;
   recording = true;
@@ -661,7 +662,7 @@ bool startRecording(const String &title) {
 void recordTick() {
   if (!recording || !recordFile) return;
   uint32_t now = millis();
-  if (now - lastRecordFrameMs < CONTROL_TICK_MS) return;
+  if (now - lastRecordFrameMs < RECORD_INTERVAL_MS) return;
   lastRecordFrameMs = now;
 
   if (recordFile.size() + sizeof(RouteFrame) > MAX_ROUTE_BYTES ||
@@ -867,7 +868,20 @@ void handleRecords() {
           item["file"] = name.startsWith("/") ? name.substring(1) : name;
           item["title"] = String(h.title);
           item["frames"] = frames;
-          item["duration"] = String((frames * CONTROL_TICK_MS) / 1000) + " сек";
+          uint32_t durationMs = 0;
+          if (frames > 0) {
+            const uint32_t lastFrameOffset = sizeof(RouteHeader) + (frames - 1) * frameSize;
+            if (file.seek(lastFrameOffset)) {
+              if (h.version == 1) {
+                RouteFrameV1 lastFrame{};
+                if (file.read((uint8_t *)&lastFrame, sizeof(lastFrame)) == sizeof(lastFrame)) durationMs = lastFrame.tMs;
+              } else if (h.version == 2) {
+                RouteFrame lastFrame{};
+                if (file.read((uint8_t *)&lastFrame, sizeof(lastFrame)) == sizeof(lastFrame)) durationMs = lastFrame.tMs;
+              }
+            }
+          }
+          item["duration"] = String(durationMs / 1000) + " сек";
         }
       }
       file = root.openNextFile();
