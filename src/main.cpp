@@ -31,8 +31,9 @@ static constexpr bool POWER_RELAY_ACTIVE_LOW = true;
 static constexpr uint8_t PCA_ADDRESS = 0x40;
 static constexpr uint16_t PWM_FREQUENCY_HZ = 50;
 
-// PCA9685 channel assignment: three RC-to-throttle/reverse converters
-// (left track, right track, brush) and one 2CH RC PWM relay for the actuator.
+// PCA9685 has 16 independent PWM channels.
+// Channels 0-3 are assigned to the current mechanisms; channels 4-15
+// remain available as spare outputs and are initialized to neutral (1500 us).
 enum PcaOutput : uint8_t {
   PWM_LEFT_TRACK = 0,
   PWM_RIGHT_TRACK = 1,
@@ -40,6 +41,8 @@ enum PcaOutput : uint8_t {
   PWM_BRUSH = 3,
   PWM_OUTPUT_COUNT = 4
 };
+static constexpr uint8_t PCA_CHANNEL_COUNT = 16;
+static constexpr uint16_t PCA_SPARE_NEUTRAL_US = 1500;
 static constexpr uint32_t SBUS_TIMEOUT_MS = 100;
 static constexpr uint32_t WIFI_COMMAND_TIMEOUT_MS = 600;
 static constexpr uint32_t CONTROL_TICK_MS = 20;
@@ -980,7 +983,13 @@ void setup() {
     pca.setOutputMode(true);
     pca.setPWMFreq(PWM_FREQUENCY_HZ);
     delay(10);
-    for (uint8_t i = 0; i < 4; ++i) pca.setPWM(i, 0, pulseToTicks(1500));
+
+    // Initialize every PCA9685 output. Active channels 0-3 are subsequently
+    // updated by writeAllOutputs(); spare channels 4-15 keep a neutral
+    // 1500 us / 50 Hz signal, ready for future assignments.
+    for (uint8_t i = 0; i < PCA_CHANNEL_COUNT; ++i) {
+      pca.setPWM(i, 0, pulseToTicks(PCA_SPARE_NEUTRAL_US));
+    }
   }
 
   fsReady = LittleFS.begin(true); // first boot formats an empty LittleFS partition if needed
