@@ -550,8 +550,17 @@ uint16_t sbusToPulse(uint8_t channel) {
 
 void calculateManualOutputs() {
   if (controlSource == "rc") {
-    outputPulse[0] = normalizedToPulse(0, sbusNormalized(0), true);
-    outputPulse[1] = normalizedToPulse(1, sbusNormalized(1), true);
+    float left = sbusNormalized(0);
+    float right = sbusNormalized(1);
+    if (mixModeIsEsp()) {
+      float throttle = sbusNormalized(0);
+      float steering = sbusNormalized(1);
+      float turn = steering * ((float)steeringSensitivity / 100.0f);
+      left = constrain(throttle + turn, -1.0f, 1.0f);
+      right = constrain(throttle - turn, -1.0f, 1.0f);
+    }
+    outputPulse[0] = normalizedToPulse(0, left, true);
+    outputPulse[1] = normalizedToPulse(1, right, true);
     for (uint8_t i = 2; i < PWM_OUTPUT_COUNT; ++i) outputPulse[i] = sbusToPulse(i);
   } else {
     float left = wifiThrottle;
