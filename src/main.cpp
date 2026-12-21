@@ -409,7 +409,7 @@ void readSbus() {
 }
 
 float sbusNormalized(uint8_t channel) {
-  if (channel >= 16) return 0.0f;
+  if (channel >= 8) return 0.0f;
   int v = sbusChannels[channel];
   float n = (v >= 992) ? (float)(v - 992) / 819.0f : (float)(v - 992) / 820.0f;
   return constrain(n, -1.0f, 1.0f);
@@ -632,26 +632,6 @@ void stopPlayback(bool neutralize = true) {
   playing = false;
   playbackHasFrame = false;
   if (neutralize) setNeutralOutputs();
-}
-
-String latestRouteFile() {
-  if (!fsReady) return "";
-  if (currentRecordName.length() && LittleFS.exists("/" + currentRecordName)) return currentRecordName;
-  File root = LittleFS.open("/");
-  if (!root) return "";
-  String best = "";
-  int bestNumber = -1;
-  File file = root.openNextFile();
-  while (file) {
-    String name = String(file.name());
-    if (name.startsWith("/")) name.remove(0, 1);
-    if (name.startsWith("route_") && name.endsWith(".lrb")) {
-      int number = name.substring(6, 10).toInt();
-      if (number > bestNumber) { bestNumber = number; best = name; }
-    }
-    file = root.openNextFile();
-  }
-  return best;
 }
 
 void playbackTick() {
