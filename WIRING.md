@@ -1,162 +1,141 @@
 # LittleRobot — электрическая схема и распиновка
 
-Документ соответствует прошивке `src/main.cpp` для ESP32-WROOM-32, приёмника Microzone MC8RE-V2, TXS0108E, PCA9685 и внешних RC-модулей. Это схема сигнальных соединений и рекомендуемого распределения питания; силовые контакты реле и клеммы неизвестных модулей нужно сверить с маркировкой конкретных плат.
+Схема соединений для ESP32-WROOM-32, Microzone MC8RE-V2 (8-канальный SBUS), TXS0108E и PCA9685. Силовые контакты внешнего реле/контактора сверять с маркировкой конкретного модуля.
 
 ## 1. Общая архитектура
 
-```text
-Microzone MC8RE-V2 SBUS (3.3 V, inverted)
-       |
-       v
-ESP32 GPIO16 / UART2 RX (hardware RX inversion enabled in UART peripheral)
-       |
-       +---- Wi-Fi access point + web controller
-       |
-       +---- GPIO14 -> transistor/relay driver -> main motor power relay
-       |
-       +---- GPIO23 -> PCA9685 OE (LOW = outputs enabled)
-       |
-       +---- GPIO21/22 -- TXS0108E A1/A2 <-> B1/B2 -- PCA9685 SDA/SCL
-       |
-       +---- GPIO25/26 -- TXS0108E A3/A4 -> B3/B4 -- stepper STEP/DIR
+Microzone MC8RE-V2 SBUS (3,3 В, инвертированный сигнал, 8 каналов) подключается к ESP32 GPIO16. UART2 ESP32 выполняет аппаратную инверсию. ESP32 управляет PCA9685 по I²C через TXS0108E, обслуживает Wi-Fi веб-пульт и управляет STEP/DIR драйвером по CH8.
 
-PCA9685 (VCC = regulated 5 V, push-pull outputs)
-       |-- PWM0 -> left track RC throttle/reverse module
-       |-- PWM1 -> right track RC throttle/reverse module
-       |-- PWM2 -> 2-channel RC PWM relay module -> 12 V actuator
-       |-- PWM3 -> brush RC throttle/reverse module
-       '-- PWM4..15 spare
-```
+PCA9685 питается от стабилизированных 5 В, работает в push-pull режиме на 50 Гц:
+- PWM0 принимает SBUS CH1 — левая гусеница.
+- PWM1 принимает SBUS CH2 — правая гусеница.
+- PWM2 принимает SBUS CH3.
+- PWM3 принимает SBUS CH4.
+- PWM4 принимает SBUS CH5.
+- PWM5 принимает SBUS CH6.
+- PWM6 принимает SBUS CH7.
+- PWM7 принимает SBUS CH8.
+- PWM8–PWM14 остаются свободными и удерживаются на 1500 мкс.
+- PWM15 (шестнадцатый выход) — команда питания: 2000 мкс ВКЛ, полный LOW ВЫКЛ.
 
-## 2. Microzone MC8RE-V2 — SBUS input
+На типовой плате PCA9685 маркировка выходов начинается с PWM0. Поэтому PWM0 — это первый физический выход, PWM7 — восьмой, PWM15 — шестнадцатый.
 
-The MC8RE-V2 manual specifies SBUS logic high at 3.3 V, 100 kbaud, 8E2, 25-byte frames at approximately 14 ms intervals. SBUS polarity is inverted relative to ordinary UART. This build uses the ESP32 UART2 peripheral's hardware RX inversion, so the receiver signal is wired directly to GPIO16; no external NPN inverter is fitted.
+## 2. Microzone MC8RE-V2 — SBUS
 
-| Receiver connection | Connect to |
+В проекте используются только восемь каналов приёмника.
+
+| Приёмник | ESP32 |
 |---|---|
-| SBUS signal output (S) | ESP32 GPIO16 / UART2 RX directly |
-| Receiver GND (-) | ESP32 GND |
-| Receiver +V | Regulated 5 V (receiver supply range 4.5–6 V) |
+| SBUS signal (S) | GPIO16 / UART2 RX напрямую |
+| GND (-) | GND |
+| +V | стабилизированное питание приёмника в пределах его спецификации |
 
-No external transistor or resistor is required for SBUS in this configuration. In `src/main.cpp`, `SBUS_INVERTED = true`; the fifth argument of `SBusSerial.begin(100000, SERIAL_8E2, SBUS_RX_PIN, -1, SBUS_INVERTED)` enables hardware inversion in the ESP32 UART peripheral. Do not also fit an NPN inverter, or the signal would be inverted twice. Do not connect SBUS to TXS0108E or apply 5 V to GPIO16.
+SBUS: 100000 бод, 8E2, кадр 25 байт. Полярность инвертирована. В прошивке SBUS_INVERTED=true, аппаратную инверсию выполняет UART2 ESP32. Внешний NPN-инвертор не устанавливать и не подключать SBUS через TXS0108E. На GPIO16 не подавать 5 В.
 
-## 3. ESP32-WROOM-32 pinout
+## 3. ESP32-WROOM-32
 
-| ESP32 pin | Function | Connection |
+| GPIO | Назначение | Соединение |
 |---|---|---|
-| GPIO16 | SBUS UART2 RX | MC8RE-V2 SBUS signal directly; UART2 hardware RX inversion enabled |
-| GPIO21 | I²C SDA, 3.3 V side | TXS0108E A1 / LV1 |
-| GPIO22 | I²C SCL, 3.3 V side | TXS0108E A2 / LV2 |
-| GPIO23 | PCA9685 OE | PCA9685 OE directly; held LOW |
-| GPIO13 | Optional physical MIX switch | Disabled in current firmware (`MIX_SWITCH_ENABLED=false`) |
-| GPIO14 | Main motor power relay command | Relay module input or transistor driver; active LOW |
-| GPIO25 | Stepper STEP, 3.3 V side | TXS0108E A3 / LV3 |
-| GPIO26 | Stepper DIR, 3.3 V side | TXS0108E A4 / LV4 |
-| 3V3 | Logic supply | TXS0108E VCCA |
-| 5V/VIN | Regulated 5 V input rail | Receiver and TXS0108E VCCB/PCA9685 VCC, subject to supply capacity |
-| GND | Common reference | All signal-side grounds |
+| GPIO16 | SBUS UART2 RX | SBUS signal напрямую |
+| GPIO21 | I²C SDA | TXS0108E A1/LV1 |
+| GPIO22 | I²C SCL | TXS0108E A2/LV2 |
+| GPIO23 | PCA9685 OE | OE; постоянно LOW |
+| GPIO13 | MIX switch | опционально; в текущей конфигурации отключён |
+| GPIO14 | резерв | не используется |
+| GPIO25 | STEP | TXS0108E A3/LV3 → B3/HV3 → STEP driver |
+| GPIO26 | DIR | TXS0108E A4/LV4 → B4/HV4 → DIR driver |
+| 3V3 | логическое питание | TXS0108E VCCA |
+| 5V | стабилизированное питание | TXS0108E VCCB и PCA9685 VCC |
+| GND | общий провод | общая сигнальная земля |
 
-Do not connect a relay coil directly to GPIO14. Use a suitable transistor/MOSFET driver or a relay input module. For a DC relay coil, provide a flyback diode unless the driver board already includes one. The main contactor must be rated for the actual DC voltage, continuous current and motor inrush current.
+## 4. TXS0108E
 
-## 4. TXS0108E — all four level-shifted lines
-
-TXS0108E is a bidirectional, non-inverting level translator. The A side follows VCCA and the B side follows VCCB. Its OE input is active HIGH.
-
-| TXS0108E breakout pin | Connection |
+| Вывод TXS0108E | Подключение |
 |---|---|
-| VCCA / LV | ESP32 3.3 V |
-| VCCB / HV | Regulated 5 V |
-| GND | Common GND |
-| OE | 3.3 V (VCCA) to enable the translator |
+| VCCA / LV | ESP32 3,3 В |
+| VCCB / HV | стабилизированные 5 В |
+| GND | общий GND |
+| OE | 3,3 В (VCCA), разрешение преобразования |
 | A1 / LV1 | ESP32 GPIO21 SDA |
 | B1 / HV1 | PCA9685 SDA |
 | A2 / LV2 | ESP32 GPIO22 SCL |
 | B2 / HV2 | PCA9685 SCL |
 | A3 / LV3 | ESP32 GPIO25 STEP |
-| B3 / HV3 | Stepper driver STEP input |
+| B3 / HV3 | STEP вход драйвера |
 | A4 / LV4 | ESP32 GPIO26 DIR |
-| B4 / HV4 | Stepper driver DIR input |
-| A5–A8 / LV5–LV8 | Spare |
-| B5–B8 / HV5–HV8 | Spare |
+| B4 / HV4 | DIR вход драйвера |
+| A5–A8 / LV5–LV8 | свободные |
+| B5–B8 / HV5–HV8 | свободные |
 
-Place 100 nF decoupling capacitors from VCCA to GND and VCCB to GND close to the module if the breakout does not already contain them. Keep the I²C wiring short; firmware uses 100 kHz.
+TXS0108E — логический преобразователь, не силовой драйвер. Проверить входной ток STEP/DIR драйвера; при необходимости использовать отдельный буфер. I²C оставить на 100 кГц, провода сделать короткими. При необходимости установить развязывающие конденсаторы 100 нФ рядом с модулем.
 
-TXS0108E is a logic translator, not a power driver. Before connecting STEP/DIR directly, check the stepper driver's input current and logic requirements. If the driver's optocoupler inputs need more current than the translator can safely provide, add a suitable 5 V buffer/driver stage.
+## 5. PCA9685
 
-## 5. PCA9685 — 5 V PWM outputs
-
-| PCA9685 pin | Connection |
+| Параметр | Значение |
 |---|---|
-| VCC | Regulated 5 V logic supply |
-| GND | Common GND |
-| SDA | TXS0108E B1 / HV1 |
-| SCL | TXS0108E B2 / HV2 |
-| OE | ESP32 GPIO23; LOW keeps PWM outputs enabled |
-| V+ | Not used for these signal-only modules; do not connect the motor battery here |
+| I²C адрес | 0x40 |
+| VCC | стабилизированные 5 В |
+| SDA/SCL | через TXS0108E |
+| OE | GPIO23, LOW — выходы всегда разрешены |
+| Частота | 50 Гц |
+| Режим | push-pull / totem-pole |
+| Логический HIGH | около 5 В при питании VCC=5 В |
 
-Firmware configures `pca.setOutputMode(true)` (push-pull/totem-pole) and 50 Hz PWM. With PCA9685 VCC supplied at 5 V, the PWM HIGH level is 5 V. PWM outputs are signal lines only; they do not power the connected modules. At startup firmware initializes all 16 PCA9685 channels to 1500 µs at 50 Hz. Channels 0–3 are actively controlled; channels 4–15 remain at neutral as spare outputs until assigned in firmware.
+### Распределение выходов
 
-Keep PCA9685 OE LOW as configured. Add a 10 kΩ pull-down from OE to GND so outputs remain enabled while ESP32 GPIO23 is in reset/high-impedance state. GPIO23 is also driven LOW by firmware after boot.
+| SBUS | PCA9685 маркировка | Функция |
+|---|---|---|
+| CH1 | PWM0 (первый выход) | сигнал левой гусеницы |
+| CH2 | PWM1 (второй выход) | сигнал правой гусеницы |
+| CH3 | PWM2 | прямой PWM |
+| CH4 | PWM3 | прямой PWM |
+| CH5 | PWM4 | прямой PWM |
+| CH6 | PWM5 | прямой PWM; дополнительно REC/PLAY в RC режиме |
+| CH7 | PWM6 | прямой PWM |
+| CH8 | PWM7 | прямой PWM; дополнительно STEP/DIR |
+| — | PWM8–PWM14 | свободные, нейтраль 1500 мкс |
+| — | PWM15 (шестнадцатый выход) | силовое питание: 2000 мкс ВКЛ, полный LOW ВЫКЛ |
 
-| PCA9685 output | Device |
-|---|---|
-| PWM0 | Left track RC throttle/reverse converter |
-| PWM1 | Right track RC throttle/reverse converter |
-| PWM2 | Two-channel RC PWM relay module for the actuator |
-| PWM3 | Brush RC throttle/reverse converter |
-| PWM4–PWM15 | Spare PWM outputs; initialized to neutral 1500 µs at 50 Hz |
+Выходы PWM0–PWM7 соответствуют CH1–CH8 один к одному. В режиме RC каналы CH3–CH8 передаются как PWM 1000–2000 мкс. В режиме Wi-Fi CH3–CH8 управляются элементами интерфейса, настроенными отдельно для каждого канала: трёхпозиционный переключатель (1000/1500/2000 мкс) или вращающийся регулятор (1000–2000 мкс). Настройки хранятся в NVS ESP32.
 
-PWM calibration defaults to 1000/1500/2000 µs at 50 Hz. Calibrate each module's neutral and endpoints with a servo tester or oscilloscope before connecting motor power.
+PWM15 используется только как команда включения силового реле: 2000 мкс — ВКЛ; полный LOW (0 мкс) — ВЫКЛ. Выход PWM не является источником питания и не может напрямую питать катушку реле.
 
-## 6. Motor modules and actuator power
+PCA9685 OE должен оставаться LOW. Установить внешний pull-down 10 кОм OE–GND, чтобы выходы оставались разрешёнными во время сброса ESP32. Помнить: при зависании ESP32 PCA9685 может продолжить выдавать последнее значение; программная команда OFF не заменяет независимый физический аварийный выключатель.
 
-- Each track/brush RC throttle-reverse converter receives its own PWM signal from PCA9685 PWM0, PWM1 or PWM3.
-- Power these three converters only within the voltage range printed on the exact module (the supplied product description indicated 7–15 V). If the battery can exceed that maximum (for example a fully charged 4S pack), use a suitable DC-DC converter.
-- The actuator's two-channel PWM relay module receives PCA9685 PWM2. Power the relay module itself only within its own marked input range (the supplied product description indicated 4.8–10 V).
-- The relay contacts switch the actuator's separate 12 V supply and reverse polarity across the two actuator wires. Use a fuse in the actuator branch. Verify the contact diagram and ensure the two directions can never be energized simultaneously.
-- GPIO14 controls the separate main motor-power relay/contactor. Its contacts switch the supply to the motor control modules. Use a DC-rated contactor with adequate inrush margin and a fuse close to the battery.
-- Do not connect battery voltage to PCA9685 VCC, TXS0108E VCCB, ESP32 GPIO or the PWM signal pins.
-- Join signal grounds unless a specific module is genuinely galvanically isolated and its manual requires isolated wiring. Do not assume isolation from the presence of relays.
+## 6. Силовое питание и безопасность
 
-## 7. Stepper driver
+- PWM15 подключить к сигнальному входу подходящего RC PWM-реле/контактора. Само реле/контактор и его силовые контакты должны соответствовать напряжению, постоянному току и пусковому току двигателей.
+- Обязательно проверить на конкретном модуле, что отсутствие импульсов/постоянный LOW действительно отключает силовой выход. Если модуль не поддерживает такой режим, использовать отдельный вход enable или аппаратную схему отключения.
+- Не подключать катушку реле напрямую к PCA9685 или GPIO ESP32.
+- Силовое питание двигателей и актуаторов не подавать на VCC PCA9685, TXS0108E или GPIO.
+- Сигнальная земля должна быть общей, если документация конкретного модуля не предусматривает гальваническую развязку.
+- Установить предохранители рядом с аккумулятором и независимую физическую аварийную кнопку, разрывающую питание двигателей.
 
-| Signal | Route |
-|---|---|
-| STEP | ESP32 GPIO25 -> TXS A3/B3 -> driver STEP |
-| DIR | ESP32 GPIO26 -> TXS A4/B4 -> driver DIR |
-| GND/reference | Common GND, unless the driver manual explicitly specifies isolated input wiring |
-| Motor supply | Separate supply connected to the stepper driver power terminals, never to TXS0108E |
+## 7. CH8 и STEP/DIR
 
-CH8 controls direction and step rate. Neutral stops STEP pulses. Current firmware generates approximately 80–1500 steps/s. Confirm the driver's required input current and whether its STEP/DIR inputs are common-anode, common-cathode or optically isolated before wiring.
+CH8 передаётся на PCA PWM7 (восьмой выход) и параллельно управляет шаговым драйвером:
+- GPIO25 → TXS0108E A3/B3 → STEP;
+- GPIO26 → TXS0108E A4/B4 → DIR;
+- положение ниже центра — обратное направление;
+- положение выше центра — прямое направление;
+- величина отклонения задаёт частоту STEP примерно 80–1500 Гц;
+- нейтраль останавливает STEP.
 
-## 8. SBUS channel assignment
+## 8. Диагностика
 
-| SBUS channel | Function |
-|---|---|
-| CH1 | Left track -> PCA9685 PWM0 |
-| CH2 | Right track -> PCA9685 PWM1 |
-| CH3 | Ignored |
-| CH4 | Ignored |
-| CH5 | Actuator -> PCA9685 PWM2 |
-| CH6 | Three-position record/play switch: below 1475 µs = REC; 1475–1525 µs = STOP/arm; above 1525 µs = PLAY |
-| CH7 | Brush -> PCA9685 PWM3 |
-| CH8 | Stepper speed/direction -> GPIO25/26 |
-| CH9–CH16 | Reserved |
+Serial Monitor: 115200 бод. Раз в секунду прошивка выводит сырые 11-битные значения SBUS CH1–CH8, флаги failsafe/frame-lost, число принятых кадров, состояние PCA, значения PWM1–PWM8 и команду PWM16.
 
-For CH6, first move the switch to the centre after power-up to arm it. Centre stops recording/playback; lower position records; upper position plays the latest saved route.
+## 9. Проверка перед первым запуском
 
-## 9. Power and safety checklist
+1. Без силового питания проверить, что ESP32 видит SBUS кадры и в Serial Monitor меняются CH1–CH8.
+2. Убедиться, что PWM0–PWM7 соответствуют каналам CH1–CH8.
+3. Проверить PWM15: при выключенном питании постоянный LOW, при включении — импульс 2000 мкс.
+4. Проверить нейтраль 1500 мкс и пределы 1000/2000 мкс на каждом внешнем модуле.
+5. Проверить потерю SBUS, failsafe, отключение Wi-Fi команд и физический аварийный останов.
+6. Только после этого подключать силовые цепи и двигатели.
 
-1. Use regulated 5 V for ESP32 VIN/5V, receiver (within its 4.5–6 V range), TXS0108E VCCB and PCA9685 VCC. Check the regulator current budget.
-2. Use 3.3 V only for TXS0108E VCCA and ESP32-side logic. SBUS connects directly to GPIO16 at its 3.3 V logic level.
-3. Never apply 5 V to ESP32 GPIO16/21/22/25/26.
-4. Keep motor/actuator supplies separate from logic supplies; size wiring, fuses and DC contactors for real stall/inrush current.
-5. First test with motor power disconnected: verify SBUS frames and all 16 channels, I²C/PCA9685 detection, 5 V PWM HIGH level, STEP/DIR levels, relay polarity and neutral outputs.
-6. Test loss of SBUS, Wi-Fi timeout, emergency STOP and power-relay drop-out.
-7. PCA9685 continues its last PWM state if ESP32 freezes. The software STOP and PCA9685 OE are not substitutes for an independent emergency power disconnect. Use a physical emergency stop that removes motor power.
-
-## References
+## Справочные документы
 
 - [Microzone MC8RE-V2 manual](https://device.report/m/2d0e321622ef9f84cf679a7d23d0f9bd4742e0e7595a50eb3c191b0033b7c49a.pdf)
 - [Texas Instruments TXS0108E datasheet](https://www.ti.com/lit/ds/symlink/txs0108e.pdf)
-- [Adafruit PCA9685 library — setOutputMode](https://adafruit.github.io/Adafruit-PWM-Servo-Driver-Library/html/class_adafruit___p_w_m_servo_driver.html)
+- [Adafruit PCA9685 library](https://github.com/adafruit/Adafruit-PWM-Servo-Driver-Library)
