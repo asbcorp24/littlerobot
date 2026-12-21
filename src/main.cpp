@@ -216,7 +216,7 @@ function renderChannelSettings(){const root=document.getElementById('channelMode
 function syncChannelEnabled(){document.querySelectorAll('.channelCard').forEach(x=>{x.classList.toggle('disabled',source!=='wifi');x.querySelectorAll('button').forEach(b=>b.disabled=source!=='wifi')})}
 function resetManualControls(){cmd.throttle=0;cmd.steer=0;cruiseThrottleCandidate=0;cmd.channels=[1500,1500,1500,1500,1500,1500];resetStick('throttle');resetStick('steer');renderChannelControls()}
 function syncControlEnabled(){const enabled=source==='wifi';document.querySelectorAll('.stick').forEach(x=>x.classList.toggle('disabled',!enabled));syncChannelEnabled();document.getElementById('stickHint').textContent=enabled?'Каналы CH3–CH8 доступны ниже; отпускай органы управления для возврата в нейтраль.':'Выбери «Телефон Wi-Fi», чтобы управлять каналами с телефона.'}
-function setCruiseUi(active,throttle=0){cruiseActive=!!active;const b=document.getElementById('cruiseBtn');if(!b)return;if(cruiseActive){b.textContent='Круиз включён · '+Math.round(throttle)+'% · выключить'}else if(Math.abs(cruiseThrottleCandidate)>=0.08){b.textContent='Включить круиз · '+Math.round(cruiseThrottleCandidate*100)+'%'}else{b.textContent='Включить круиз'}b.classList.toggle('good',cruiseActive);b.disabled=!power||source!=='wifi'||(!cruiseActive&&Math.abs(cruiseThrottleCandidate)<0.08);document.getElementById('cruiseHint').textContent=!power?'Включи питание двигателей, чтобы использовать круиз.':cruiseActive?'Скорость зафиксирована на '+Math.round(throttle)+'%. Поворот работает вручную; касание газа отключит круиз.':'Отклони и отпусти левый джойстик на нужную скорость. Затем нажми «Включить круиз».'}
+function setCruiseUi(active,throttle=0){cruiseActive=!!active;const b=document.getElementById('cruiseBtn');if(!b)return;if(cruiseActive){b.textContent='Круиз включён · '+Math.round(throttle)+'% · выключить'}else if(Math.abs(cruiseThrottleCandidate)>=0.08){b.textContent='Включить круиз · '+Math.round(cruiseThrottleCandidate*100)+'%'}else{b.textContent='Включить круиз'}b.classList.toggle('good',cruiseActive);b.disabled=source!=='wifi'||(!cruiseActive&&Math.abs(cruiseThrottleCandidate)<0.08);document.getElementById('cruiseHint').textContent=cruiseActive?'Скорость зафиксирована на '+Math.round(throttle)+'%. Поворот работает вручную; касание газа отключит круиз.':'Отклони и отпусти левый джойстик на нужную скорость. Питание PWM16 на круиз не влияет.'}
 function toggleCruise(){if(cruiseActive){post('/api/cruise',{enabled:false}).then(r=>{if(!r.ok)alert(r.error||'Не удалось выключить круиз');update()}).catch(()=>alert('Нет связи с ESP32'));return;}if(Math.abs(cruiseThrottleCandidate)<0.08){alert('Сначала отклони левый джойстик на нужную скорость, отпусти его и нажми кнопку круиза.');return;}post('/api/cruise',{enabled:true,throttle:cruiseThrottleCandidate}).then(r=>{if(!r.ok)alert(r.error||'Не удалось включить круиз');else cruiseThrottleCandidate=0;update()}).catch(()=>alert('Нет связи с ESP32'))}
 function disengageCruise(){if(!cruiseActive)return;setCruiseUi(false);post('/api/cruise',{enabled:false}).catch(()=>{})}
 function setSource(v){if(cruiseActive)disengageCruise();resetManualControls();source=v;setCruiseUi(false);syncControlEnabled();post('/api/source',{source:v}).catch(()=>{})}
@@ -270,11 +270,8 @@ void setNeutralOutputs() {
 }
 
 void setPowerEnabled(bool enabled) {
-  if (!enabled) {
-    // Any power-off command also cancels cruise, including repeated OFF calls.
-    wifiCruiseActive = false;
-    wifiCruiseThrottle = 0.0f;
-  }
+  // PWM16 is only a separate power-control output. Cruise is independent:
+  // physical motor power may be enabled through an external/bypass switch.
   if (enabled == powerEnabled) return;
   if (!enabled) {
     powerEnabled = false;
@@ -823,7 +820,6 @@ void handleCruise() {
     return;
   }
   if (controlSource != "wifi") return sendResult(false, "Круиз доступен только при управлении с телефона");
-  if (!powerEnabled) return sendResult(false, "Сначала включи питание двигателей");
   if (!controlFresh()) return sendResult(false, "Нет актуальной связи с телефоном");
   const float throttle = constrain(doc["throttle"] | 0.0f, -1.0f, 1.0f);
   if (fabsf(throttle) < 0.08f) return sendResult(false, "Задай газ левым джойстиком и включи круиз, не отпуская его");
@@ -887,6 +883,8 @@ void handlePower() {
 void handleStop() {
   if (recording) stopRecording();
   if (playing) stopPlayback();
+  wifiCruiseActive = false;
+  wifiCruiseThrottle = 0.0f;
   setPowerEnabled(false);
   sendResult(true);
 }
@@ -1009,6 +1007,8 @@ void loop() {
     // to abort the route. Only loss of the selected control link is a failsafe.
     if (!controlFresh()) {
       stopPlayback();
+      wifiCruiseActive = false;
+      wifiCruiseThrottle = 0.0f;
       setPowerEnabled(false);
     } else {
       playbackTick();
@@ -1018,6 +1018,8 @@ void loop() {
     // of the motor power relay on PWM16. On signal loss, fail safe to neutral.
     if (!controlFresh()) {
       if (recording) stopRecording();
+      wifiCruiseActive = false;
+      wifiCruiseThrottle = 0.0f;
       if (powerEnabled) setPowerEnabled(false);
       if (now - lastControlTickMs >= CONTROL_TICK_MS) {
         lastControlTickMs = now;
