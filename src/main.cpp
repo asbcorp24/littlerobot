@@ -897,20 +897,22 @@ void loop() {
     } else {
       playbackTick();
     }
-  } else if (powerEnabled) {
+  } else {
+    // PWM1-PWM8 always follow the selected control source, independently
+    // of the motor power relay on PWM16. On signal loss, fail safe to neutral.
     if (!controlFresh()) {
       if (recording) stopRecording();
-      setPowerEnabled(false);
-      setNeutralOutputs();
-    } else {
+      if (powerEnabled) setPowerEnabled(false);
       if (now - lastControlTickMs >= CONTROL_TICK_MS) {
         lastControlTickMs = now;
-        calculateManualOutputs();
-        recordTick();
+        setNeutralOutputs();
       }
+    } else if (now - lastControlTickMs >= CONTROL_TICK_MS) {
+      lastControlTickMs = now;
+      calculateManualOutputs();
+      // Route recording remains available only while motor power is enabled.
+      if (powerEnabled) recordTick();
     }
-  } else {
-    setNeutralOutputs();
   }
 
   if (now - lastStatusLogMs >= 1000) {
