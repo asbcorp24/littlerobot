@@ -18,7 +18,7 @@ static constexpr int I2C_SDA_PIN = 21; // TXS0108E A1/LV1 -> B1/HV1 -> PCA9685 S
 static constexpr int I2C_SCL_PIN = 22; // TXS0108E A2/LV2 -> B2/HV2 -> PCA9685 SCL;
 static constexpr int PCA_OE_PIN = 23;       // HIGH disables PCA9685 outputs
 static constexpr int MIX_SWITCH_PIN = 13;   // optional: LOW = ESP mix, HIGH = TX mix
-static constexpr int POWER_RELAY_PIN = 14;  // relay driver only; never drive a coil directly
+// GPIO14 is now unused; motor power command is on PCA9685 PWM15.
 static constexpr int STEPPER_STEP_PIN = 25; // TXS0108E A3/LV3 -> B3/HV3 -> driver STEP
 static constexpr int STEPPER_DIR_PIN = 26;  // TXS0108E A4/LV4 -> B4/HV4 -> driver DIR
 static constexpr bool STEPPER_DIR_INVERT = false;
@@ -28,13 +28,13 @@ static constexpr bool STEPPER_DIR_INVERT = false;
 // transistor is fitted. Keep this enabled only for direct SBUS -> GPIO16 wiring.
 static constexpr bool SBUS_INVERTED = true;
 static constexpr bool MIX_SWITCH_ENABLED = false;
-static constexpr bool POWER_RELAY_ACTIVE_LOW = true;
+static constexpr uint8_t PWM_POWER = 15;
 static constexpr uint8_t PCA_ADDRESS = 0x40;
 static constexpr uint16_t PWM_FREQUENCY_HZ = 50;
 
 // PCA9685 has 16 independent PWM channels.
-// Channels 0-3 are assigned to the current mechanisms; channels 4-15
-// remain available as spare outputs and are initialized to neutral (1500 us).
+// Channels 0-3 retain mechanism commands; 4-14 mirror remaining SBUS channels.
+// PWM15 is the motor power command (2000 us ON, full LOW OFF).
 enum PcaOutput : uint8_t {
   PWM_LEFT_TRACK = 0,
   PWM_RIGHT_TRACK = 1,
@@ -244,7 +244,7 @@ const actuatorEl=document.getElementById('actuatorState');actuatorEl.textContent
 document.getElementById('recState').textContent=s.recording?'● Идёт запись':'Запись не ведётся';if(!settingsLoaded){document.getElementById('mix').value=s.mix;document.getElementById('deadzone').value=s.deadzone;document.getElementById('deadVal').textContent=s.deadzone+' мкс';document.getElementById('sensitivity').value=s.sensitivity;document.getElementById('sensVal').textContent=s.sensitivity+'%';document.querySelectorAll('.invert').forEach((x,i)=>x.checked=!!s.invert[i]);settingsLoaded=true;}
 document.getElementById('diag').textContent='Кадров SBUS: '+s.sbusFrames+' · PCA9685: '+(s.pca?'OK':'ОШИБКА')+' · STEP/DIR: '+(s.stepperReady?'OK':'ОШИБКА')+' · STEP: '+s.stepperCommand+' · CH6: '+(s.rcRecordMode<0?'REC':s.rcRecordMode>0?'PLAY':'STOP/ARM')+' · Свободно LittleFS: '+s.fsFree+' байт';
 document.getElementById('channels').textContent='SBUS CH1–CH8: '+s.channels.slice(0,8).join(' / ');
-document.getElementById('outputs').textContent='PWM 0–3: '+s.outputs.join(' / ')+' мкс';
+document.getElementById('outputs').textContent='PWM 0–3: '+s.outputs.join(' / ')+' мкс · PWM 4–14: '+s.mirrorOutputs.join(' / ')+' · PWM15 питание: '+s.powerPwmUs+' мкс';
 }).catch(()=>{document.getElementById('wifiLamp').className='lamp warn'})}
 bindStick('throttle');bindStick('steer');bindHoldButtons();syncControlEnabled();
 setInterval(()=>{if(source==='wifi')post('/api/manual',cmd).catch(()=>{});},100);
@@ -253,12 +253,8 @@ setInterval(update,500);loadRecords();update();
 </script></body></html>
 )HTML";
 
-void relayWrite(int pin, bool on, bool activeLow) {
-  digitalWrite(pin, (on == activeLow) ? LOW : HIGH);
-}
-
 // PCA9685 OE is active-low and must remain asserted permanently.
-// Motor power is isolated independently by POWER_RELAY_PIN.
+// Motor power command is sent on PWM_POWER; external fail-safe is required.
 void setPcaOutputEnable(bool /*enabled*/) {
   digitalWrite(PCA_OE_PIN, LOW);
 }
@@ -273,9 +269,28 @@ uint16_t pulseToTicks(uint16_t pulseUs) {
 
 void writePwmChannel(uint8_t channel, uint16_t pulseUs) {
   if (!pcaReady || channel > 15) return;
-  pca.setPWM(channel, 0, pulseToTicks(clampPulse(pulseUs)));
+  if (pulseUs == 0) pca.setPWM(channel, 0, 4096); // true full OFF
+  else pca.setPWM(channel, 0, pulseToTicks(clampPulse(pulseUs)));
 }
 
+// One-based SBUS CH3,4,6,8,9..15; CH16 has no spare PCA output.
+static constexpr uint8_t mirrorChannels[] = {2,3,5,7,8,9,10,11,12,13,14};
+static uint16_t mirrorPulse[11] = {};
+static uint32_t lastMirrorMs = 0;
+float sbusNormalized(uint8_t channel);
+void updateMirrorOutputs() {
+  uint32_t now = millis();
+  if (now - lastMirrorMs < 20) return;
+  lastMirrorMs = now;
+  bool valid = powerEnabled && sbusValid && !sbusFailsafe && !sbusFrameLost && now - lastSbusFrameMs <= SBUS_TIMEOUT_MS;
+  for (uint8_t i=0; i<11; ++i) {
+    uint16_t us = valid ? (uint16_t)lroundf(1500.0f + 500.0f*sbusNormalized(mirrorChannels[i])) : 1500;
+    if (mirrorPulse[i] != us) { writePwmChannel(i+4, us); mirrorPulse[i]=us; }
+  }
+}
+void clearMirrorOutputs() {
+  for (uint8_t i=0; i<11; ++i) { writePwmChannel(i+4,1500); mirrorPulse[i]=1500; }
+}
 void writeAllOutputs() {
   for (uint8_t i = 0; i < PWM_OUTPUT_COUNT; ++i) writePwmChannel(i, outputPulse[i]);
 }
@@ -345,17 +360,18 @@ void setNeutralOutputs() {
 void setPowerEnabled(bool enabled) {
   if (enabled == powerEnabled) return;
   if (!enabled) {
-    setNeutralOutputs();
-    delay(80);
-    relayWrite(POWER_RELAY_PIN, false, POWER_RELAY_ACTIVE_LOW);
     powerEnabled = false;
+    writePwmChannel(PWM_POWER, 0);
+    clearMirrorOutputs();
+    setNeutralOutputs();
     actuatorActive = false;
     stopStepper();
     return;
   }
   setNeutralOutputs();
   delay(100);
-  relayWrite(POWER_RELAY_PIN, true, POWER_RELAY_ACTIVE_LOW);
+  if (!pcaReady) return;
+  writePwmChannel(PWM_POWER, 2000);
   powerEnabled = true;
 }
 
@@ -829,6 +845,9 @@ void handleStatus() {
   doc["fs"] = fsReady;
   doc["fsFree"] = fsReady ? LittleFS.totalBytes() - LittleFS.usedBytes() : 0;
   doc["power"] = powerEnabled;
+  doc["powerPwmUs"] = powerEnabled ? 2000 : 0;
+  JsonArray mirrors = doc["mirrorOutputs"].to<JsonArray>();
+  for (uint8_t i=0; i<11; ++i) mirrors.add(mirrorPulse[i]);
   doc["actuatorActive"] = actuatorActive;
   doc["actuatorLocked"] = actuatorLocked;
   doc["stepperReady"] = stepperReady;
@@ -1011,8 +1030,6 @@ void setup() {
   pinMode(PCA_OE_PIN, OUTPUT);
   digitalWrite(PCA_OE_PIN, LOW); // PCA9685 outputs stay enabled permanently
 
-  pinMode(POWER_RELAY_PIN, OUTPUT);
-  relayWrite(POWER_RELAY_PIN, false, POWER_RELAY_ACTIVE_LOW);
   pinMode(MIX_SWITCH_PIN, INPUT_PULLUP);
   stepperReady = setupStepper();
 
@@ -1025,12 +1042,9 @@ void setup() {
     pca.setPWMFreq(PWM_FREQUENCY_HZ);
     delay(10);
 
-    // Initialize every PCA9685 output. Active channels 0-3 are subsequently
-    // updated by writeAllOutputs(); spare channels 4-15 keep a neutral
-    // 1500 us / 50 Hz signal, ready for future assignments.
-    for (uint8_t i = 0; i < PCA_CHANNEL_COUNT; ++i) {
-      pca.setPWM(i, 0, pulseToTicks(PCA_SPARE_NEUTRAL_US));
-    }
+    // Power output must be LOW before initializing motion outputs.
+    writePwmChannel(PWM_POWER, 0);
+    for (uint8_t i = 0; i < PWM_POWER; ++i) writePwmChannel(i, PCA_SPARE_NEUTRAL_US);
   }
 
   fsReady = LittleFS.begin(true); // first boot formats an empty LittleFS partition if needed
@@ -1052,13 +1066,14 @@ void setup() {
                 fsReady ? "OK" : "NOT MOUNTED",
                 SBUS_INVERTED ? "yes" : "no",
                 stepperReady ? "OK" : "NOT READY");
-  Serial.println("PCA PWM outputs are always enabled; motor power relay remains OFF until operator enables it.");
+  Serial.println("PCA PWM outputs always enabled; PWM15 power command is LOW until operator enables it.");
 }
 
 void loop() {
   readSbus();
   server.handleClient();
   updateRcRecordPlaySwitch();
+  updateMirrorOutputs();
 
   uint32_t now = millis();
 
