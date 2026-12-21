@@ -468,9 +468,15 @@ float pulseToNormalized(uint8_t output, uint16_t pulse) {
 }
 
 float livePlaybackSteering() {
-  // During playback CH2 on the transmitter or the phone's right stick
-  // adds a steering correction without changing the recorded throttle.
-  const float raw = (controlSource == "rc") ? sbusNormalized(1) : wifiSteering;
+  // Phone: right stick is steering. RC: use CH2 directly when mixing is
+  // performed on ESP32; with transmitter-side tank mixing, extract steering
+  // from the differential between the two track channels.
+  float raw = wifiSteering;
+  if (controlSource == "rc") {
+    raw = mixModeIsEsp()
+      ? sbusNormalized(1)
+      : (sbusNormalized(0) - sbusNormalized(1)) * 0.5f;
+  }
   return applyDeadzone(raw) * ((float)steeringSensitivity / 100.0f);
 }
 
