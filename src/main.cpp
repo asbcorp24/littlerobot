@@ -157,8 +157,18 @@ button,select,input{font:inherit;border-radius:9px;border:1px solid var(--line);
 button{cursor:pointer;touch-action:manipulation}button:active{filter:brightness(1.3)}button.primary{background:var(--blue);border-color:var(--blue)}button.good{background:var(--green)}button.danger{background:var(--red)}
 button:disabled{opacity:.45}.grid{display:grid;grid-template-columns:1fr 1fr;gap:9px}.full{width:100%}
 input[type=range]{width:100%;padding:0;accent-color:#60a5fa}.axis{margin:13px 0}.axis label{display:flex;justify-content:space-between;margin-bottom:5px}
-.hold{width:100%;min-height:55px;font-weight:700}.holdrow{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+.hold{width:100%;min-height:55px;font-weight:700;user-select:none;-webkit-user-select:none}.holdrow{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+.sticks{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}
+.stickbox{min-width:0;text-align:center}.sticktitle{font-weight:700;font-size:14px;margin-bottom:7px}
+.stick{position:relative;width:min(38vw,168px);height:min(38vw,168px);max-width:168px;max-height:168px;min-width:124px;min-height:124px;margin:0 auto;border-radius:50%;border:2px solid #52657d;background:radial-gradient(circle,#25364a 0,#172536 65%,#111c2a 100%);box-shadow:inset 0 0 0 1px #0b1420,0 5px 16px #0005;touch-action:none;user-select:none;-webkit-user-select:none}
+.stick:before,.stick:after{content:"";position:absolute;background:#40536a;opacity:.7;pointer-events:none}
+.stick:before{width:1px;height:78%;left:50%;top:11%}.stick:after{height:1px;width:78%;top:50%;left:11%}
+.stick.disabled{opacity:.35;filter:grayscale(1)}
+.knob{position:absolute;left:50%;top:50%;width:42%;height:42%;border-radius:50%;transform:translate(-50%,-50%);background:linear-gradient(145deg,#60a5fa,#2563eb);border:3px solid #bfdbfe;box-shadow:0 4px 12px #0008;pointer-events:none;z-index:1}
+.stickvalue{font-size:12px;color:var(--muted);margin-top:6px;font-variant-numeric:tabular-nums}
+.controlhint{font-size:12px;color:var(--muted);margin-top:10px;text-align:center}
 .statusgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.statusgrid div{background:#111c2a;border-radius:9px;padding:9px}
+@media(max-width:380px){body{padding:8px}.card{padding:11px}.sticks{gap:5px}.stick{min-width:116px;min-height:116px}.sticktitle{font-size:13px}}
 .recordrow{display:flex;align-items:center;justify-content:space-between;gap:8px;border-top:1px solid var(--line);padding:10px 0}
 .recordrow:first-child{border-top:0}.recordrow button{padding:7px 9px}.tabs{display:flex;gap:8px;flex-wrap:wrap}.tabs button{flex:1}
 details summary{cursor:pointer;font-weight:650} .dangerText{color:#fca5a5}
@@ -168,11 +178,14 @@ details summary{cursor:pointer;font-weight:650} .dangerText{color:#fca5a5}
 <div class="statusgrid" style="margin-top:10px"><div><span class="small">SBUS</span><br><b id="sbus">Нет сигнала</b></div><div><span class="small">Питание модулей</span><br><b id="power">ВЫКЛ</b></div><div><span class="small">Источник</span><br><b id="sourceLabel">Радиопульт</b></div><div><span class="small">Режим</span><br><b id="runMode">Ручное управление</b></div><div><span class="small">Актуатор</span><br><b id="actuatorState">ГОТОВ</b></div></div></div>
 <div class="card"><h2>Управление</h2>
 <div class="row"><label for="source">Источник команд</label><select id="source" onchange="setSource(this.value)"><option value="rc">Радиопульт SBUS</option><option value="wifi">Телефон Wi-Fi</option></select></div>
-<div class="axis"><label><span>Газ</span><b id="throttleVal">0%</b></label><input id="throttle" type="range" min="-100" max="100" value="0" oninput="setAxis('throttle',this.value)"></div>
-<div class="axis"><label><span>Поворот</span><b id="steerVal">0%</b></label><input id="steer" type="range" min="-100" max="100" value="0" oninput="setAxis('steer',this.value)"></div>
+<div class="sticks">
+ <div class="stickbox"><div class="sticktitle">ЛЕВЫЙ ДЖОЙСТИК · ГАЗ</div><div id="throttleStick" class="stick disabled" data-axis="throttle" role="slider" aria-label="Газ" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0"><div id="throttleKnob" class="knob"></div></div><div class="stickvalue" id="throttleVal">0%</div></div>
+ <div class="stickbox"><div class="sticktitle">ПРАВЫЙ ДЖОЙСТИК · ПОВОРОТ</div><div id="steerStick" class="stick disabled" data-axis="steer" role="slider" aria-label="Поворот" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0"><div id="steerKnob" class="knob"></div></div><div class="stickvalue" id="steerVal">0%</div></div>
+</div>
+<div id="stickHint" class="controlhint">Выбери «Телефон Wi-Fi» в источнике команд, чтобы включить джойстики.</div>
 <div class="axis"><label><span>Шаговый двигатель</span><b id="stepperVal">0%</b></label><input id="stepper" type="range" min="-100" max="100" value="0" oninput="setAxis('stepper',this.value)"></div>
-<div class="holdrow"><button class="hold" onpointerdown="hold('brush',-1)" onpointerup="release('brush')" onpointerleave="release('brush')"  onpointercancel="release('brush')">Щётка ◀</button><button class="hold" onpointerdown="hold('brush',1)" onpointerup="release('brush')" onpointerleave="release('brush')" onpointercancel="release('brush')">Щётка ▶</button></div>
-<div class="holdrow" style="margin-top:9px"><button class="hold" onpointerdown="hold('actuator',-1)" onpointerup="release('actuator')" onpointerleave="release('actuator')" onpointercancel="release('actuator')">Актуатор ▼</button><button class="hold" onpointerdown="hold('actuator',1)" onpointerup="release('actuator')" onpointerleave="release('actuator')" onpointercancel="release('actuator')">Актуатор ▲</button></div>
+<div class="holdrow"><button class="hold" data-hold="brush" data-value="-1">Щётка ◀</button><button class="hold" data-hold="brush" data-value="1">Щётка ▶</button></div>
+<div class="holdrow" style="margin-top:9px"><button class="hold" data-hold="actuator" data-value="-1">Актуатор ▼</button><button class="hold" data-hold="actuator" data-value="1">Актуатор ▲</button></div>
 <div class="small" style="margin-top:8px">Удерживай кнопку для движения. Актуатор ограничен 10 секундами.</div>
 <div class="grid" style="margin-top:12px"><button id="powerBtn" class="good" onclick="togglePower()">Включить питание</button><button class="danger" onclick="stopAll()">АВАРИЙНЫЙ STOP</button></div>
 </div>
@@ -192,9 +205,16 @@ details summary{cursor:pointer;font-weight:650} .dangerText{color:#fca5a5}
 let cmd={throttle:0,steer:0,brush:0,actuator:0,stepper:0},source='rc',power=false,settingsLoaded=false;
 function post(url,data={}){return fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}).then(r=>r.json())}
 function setAxis(k,v){cmd[k]=Number(v)/100;document.getElementById(k+'Val').textContent=v+'%'}
-function hold(k,v){cmd[k]=v}
+function resetStick(k){cmd[k]=0;const knob=document.getElementById(k+'Knob');if(knob)knob.style.transform='translate(-50%,-50%)';const value=document.getElementById(k+'Val');if(value)value.textContent='0%';const pad=document.getElementById(k+'Stick');if(pad)pad.setAttribute('aria-valuenow','0')}
+function setStick(k,event){if(source!=='wifi')return;const pad=document.getElementById(k+'Stick'),rect=pad.getBoundingClientRect();const radius=(Math.min(rect.width,rect.height)*0.39);let v=0,dx=0,dy=0;if(k==='throttle'){v=constrain01((rect.top+rect.height/2-event.clientY)/radius);dy=-v*radius}else{v=constrain01((event.clientX-(rect.left+rect.width/2))/radius);dx=v*radius}cmd[k]=v;const pct=Math.round(v*100);document.getElementById(k+'Val').textContent=(pct>0?'+':'')+pct+'%';document.getElementById(k+'Knob').style.transform='translate(calc(-50% + '+dx+'px),calc(-50% + '+dy+'px))';pad.setAttribute('aria-valuenow',String(pct))}
+function constrain01(v){return Math.max(-1,Math.min(1,v))}
+function bindStick(k){const pad=document.getElementById(k+'Stick');let activePointer=null;pad.addEventListener('pointerdown',e=>{if(source!=='wifi')return;e.preventDefault();activePointer=e.pointerId;pad.setPointerCapture(e.pointerId);setStick(k,e)});pad.addEventListener('pointermove',e=>{if(activePointer===e.pointerId){e.preventDefault();setStick(k,e)}});const finish=e=>{if(activePointer===e.pointerId){activePointer=null;resetStick(k)}};pad.addEventListener('pointerup',finish);pad.addEventListener('pointercancel',finish);pad.addEventListener('lostpointercapture',finish)}
+function hold(k,v){if(source!=='wifi')return;cmd[k]=v}
 function release(k){cmd[k]=0}
-function setSource(v){source=v;cmd={throttle:0,steer:0,brush:0,actuator:0,stepper:0};['throttle','steer','stepper'].forEach(k=>document.getElementById(k).value=0);setAxis('throttle',0);setAxis('steer',0);setAxis('stepper',0);post('/api/source',{source:v}).catch(()=>{})}
+function bindHoldButtons(){document.querySelectorAll('[data-hold]').forEach(btn=>{let pointer=null;btn.addEventListener('pointerdown',e=>{if(source!=='wifi')return;e.preventDefault();pointer=e.pointerId;btn.setPointerCapture(pointer);hold(btn.dataset.hold,Number(btn.dataset.value))});const end=e=>{if(pointer===e.pointerId){pointer=null;release(btn.dataset.hold)}};btn.addEventListener('pointerup',end);btn.addEventListener('pointercancel',end);btn.addEventListener('lostpointercapture',end)})}
+function resetManualControls(){cmd={throttle:0,steer:0,brush:0,actuator:0,stepper:0};resetStick('throttle');resetStick('steer');document.getElementById('stepper').value=0;setAxis('stepper',0)}
+function syncControlEnabled(){const enabled=source==='wifi';document.querySelectorAll('.stick').forEach(x=>x.classList.toggle('disabled',!enabled));document.querySelectorAll('[data-hold]').forEach(x=>x.disabled=!enabled);document.getElementById('stepper').disabled=!enabled;document.getElementById('stickHint').textContent=enabled?'Удерживай джойстик: отпусти — команда сразу вернётся в ноль.':'Выбери «Телефон Wi-Fi» в источнике команд, чтобы включить джойстики.'}
+function setSource(v){resetManualControls();source=v;syncControlEnabled();post('/api/source',{source:v}).catch(()=>{})}
 function togglePower(){post('/api/power',{enabled:!power}).then(update).catch(()=>alert('Нет ответа ESP32'))}
 function stopAll(){cmd={throttle:0,steer:0,brush:0,actuator:0,stepper:0};['throttle','steer','stepper'].forEach(k=>document.getElementById(k).value=0);post('/api/stop',{}).then(update)}
 function startRecord(){post('/api/record/start',{title:document.getElementById('routeName').value}).then(r=>{if(!r.ok)alert(r.error||'Не удалось начать запись');update();loadRecords()})}
@@ -207,13 +227,14 @@ function renderRecords(items){let el=document.getElementById('records');el.inner
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function loadRecords(){fetch('/api/records').then(r=>r.json()).then(j=>renderRecords(j.records||[])).catch(()=>{})}
 function update(){fetch('/api/status').then(r=>r.json()).then(s=>{
-power=s.power;source=s.source;document.getElementById('source').value=source;document.getElementById('power').textContent=power?'ВКЛ':'ВЫКЛ';
+power=s.power;if(source!==s.source){source=s.source;resetManualControls();syncControlEnabled()}document.getElementById('source').value=source;document.getElementById('power').textContent=power?'ВКЛ':'ВЫКЛ';
 document.getElementById('powerBtn').textContent=power?'Выключить питание':'Включить питание';
 document.getElementById('sbus').textContent=s.sbus?'OK':'Нет сигнала';
 document.getElementById('sbus').style.color=s.sbus?'#4ade80':'#fca5a5';
 document.getElementById('sourceLabel').textContent=source==='rc'?'Радиопульт':'Телефон';
 document.getElementById('mixBadge').textContent=s.mix==='esp'?'● MIX ESP32':'● MIX TX';
 document.getElementById('mixBadge').style.color=s.mix==='esp'?'#4ade80':'#93c5fd';
+document.getElementById('stickHint').textContent=source==='wifi'?(s.mix==='esp'?'MIX ESP: газ и поворот смешиваются в команды левой и правой гусениц. Отпусти джойстики для остановки.':'MIX TX: значения джойстиков передаются в два канала отдельно. Отпусти джойстики для остановки.'):'Выбери «Телефон Wi-Fi» в источнике команд, чтобы включить джойстики.';
 document.getElementById('runMode').textContent=s.playing?'ВОСПРОИЗВЕДЕНИЕ':s.recording?'ЗАПИСЬ':'Ручное управление';
 const actuatorEl=document.getElementById('actuatorState');actuatorEl.textContent=s.actuatorLocked?'БЛОКИРОВКА':s.actuatorActive?'ДВИЖЕТСЯ':'ГОТОВ';actuatorEl.style.color=s.actuatorLocked?'#fca5a5':s.actuatorActive?'#fbbf24':'#4ade80';
 document.getElementById('recState').textContent=s.recording?'● Идёт запись':'Запись не ведётся';if(!settingsLoaded){document.getElementById('mix').value=s.mix;document.getElementById('deadzone').value=s.deadzone;document.getElementById('deadVal').textContent=s.deadzone+' мкс';document.getElementById('sensitivity').value=s.sensitivity;document.getElementById('sensVal').textContent=s.sensitivity+'%';document.querySelectorAll('.invert').forEach((x,i)=>x.checked=!!s.invert[i]);settingsLoaded=true;}
@@ -221,7 +242,9 @@ document.getElementById('diag').textContent='Кадров SBUS: '+s.sbusFrames+'
 document.getElementById('channels').textContent='SBUS CH1–CH8: '+s.channels.slice(0,8).join(' / ');
 document.getElementById('outputs').textContent='PWM 0–3: '+s.outputs.join(' / ')+' мкс';
 }).catch(()=>{document.getElementById('wifiLamp').className='lamp warn'})}
+bindStick('throttle');bindStick('steer');bindHoldButtons();syncControlEnabled();
 setInterval(()=>{if(source==='wifi')post('/api/manual',cmd).catch(()=>{});},100);
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&source==='wifi'){resetManualControls();post('/api/manual',cmd).catch(()=>{})}});
 setInterval(update,500);loadRecords();update();
 </script></body></html>
 )HTML";
