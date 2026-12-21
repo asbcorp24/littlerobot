@@ -8,10 +8,7 @@
 Microzone MC8RE-V2 SBUS (3.3 V, inverted)
        |
        v
-NPN hardware inverter (1 kΩ base, 10 kΩ collector pull-up to 3.3 V)
-       |
-       v
-ESP32 GPIO16 / UART2 RX
+ESP32 GPIO16 / UART2 RX (hardware RX inversion enabled in UART peripheral)
        |
        +---- Wi-Fi access point + web controller
        |
@@ -33,32 +30,21 @@ PCA9685 (VCC = regulated 5 V, push-pull outputs)
 
 ## 2. Microzone MC8RE-V2 — SBUS input
 
-The MC8RE-V2 manual specifies SBUS logic high at 3.3 V, 100 kbaud, 8E2, 25-byte frames at approximately 14 ms intervals. The manual explicitly requires hardware signal inversion; software UART inversion is not a substitute.
+The MC8RE-V2 manual specifies SBUS logic high at 3.3 V, 100 kbaud, 8E2, 25-byte frames at approximately 14 ms intervals. SBUS polarity is inverted relative to ordinary UART. This build uses the ESP32 UART2 peripheral's hardware RX inversion, so the receiver signal is wired directly to GPIO16; no external NPN inverter is fitted.
 
 | Receiver connection | Connect to |
 |---|---|
-| SBUS signal output | NPN base through 1 kΩ resistor |
-| Receiver GND | Common GND |
+| SBUS signal output (S) | ESP32 GPIO16 / UART2 RX directly |
+| Receiver GND (-) | ESP32 GND |
 | Receiver +V | Regulated 5 V (receiver supply range 4.5–6 V) |
 
-NPN inverter wiring:
-
-| NPN node | Connection |
-|---|---|
-| Base (B) | SBUS through 1 kΩ |
-| Emitter (E) | GND |
-| Collector (C) | ESP32 GPIO16 / UART2 RX |
-| Pull-up | 10 kΩ from collector to ESP32 3.3 V |
-
-Use a small-signal NPN transistor (for example 2N2222/BC547), but verify the actual B/C/E pinout for the exact transistor package. Do not pull the collector up to 5 V. Join receiver, transistor and ESP32 grounds.
-
-Firmware setting: `SBUS_INVERTED = false`, because the external transistor performs the required inversion. Do not connect the SBUS line to TXS0108E.
+No external transistor or resistor is required for SBUS in this configuration. In `src/main.cpp`, `SBUS_INVERTED = true`; the fifth argument of `SBusSerial.begin(100000, SERIAL_8E2, SBUS_RX_PIN, -1, SBUS_INVERTED)` enables hardware inversion in the ESP32 UART peripheral. Do not also fit an NPN inverter, or the signal would be inverted twice. Do not connect SBUS to TXS0108E or apply 5 V to GPIO16.
 
 ## 3. ESP32-WROOM-32 pinout
 
 | ESP32 pin | Function | Connection |
 |---|---|---|
-| GPIO16 | SBUS UART2 RX | NPN inverter collector |
+| GPIO16 | SBUS UART2 RX | MC8RE-V2 SBUS signal directly; UART2 hardware RX inversion enabled |
 | GPIO21 | I²C SDA, 3.3 V side | TXS0108E A1 / LV1 |
 | GPIO22 | I²C SCL, 3.3 V side | TXS0108E A2 / LV2 |
 | GPIO23 | PCA9685 OE | PCA9685 OE directly; held LOW |
@@ -66,7 +52,7 @@ Firmware setting: `SBUS_INVERTED = false`, because the external transistor perfo
 | GPIO14 | Main motor power relay command | Relay module input or transistor driver; active LOW |
 | GPIO25 | Stepper STEP, 3.3 V side | TXS0108E A3 / LV3 |
 | GPIO26 | Stepper DIR, 3.3 V side | TXS0108E A4 / LV4 |
-| 3V3 | Logic supply | TXS0108E VCCA, SBUS collector pull-up |
+| 3V3 | Logic supply | TXS0108E VCCA |
 | 5V/VIN | Regulated 5 V input rail | Receiver and TXS0108E VCCB/PCA9685 VCC, subject to supply capacity |
 | GND | Common reference | All signal-side grounds |
 
@@ -162,7 +148,7 @@ For CH6, first move the switch to the centre after power-up to arm it. Centre st
 ## 9. Power and safety checklist
 
 1. Use regulated 5 V for ESP32 VIN/5V, receiver (within its 4.5–6 V range), TXS0108E VCCB and PCA9685 VCC. Check the regulator current budget.
-2. Use 3.3 V only for TXS0108E VCCA, NPN collector pull-up and ESP32-side logic.
+2. Use 3.3 V only for TXS0108E VCCA and ESP32-side logic. SBUS connects directly to GPIO16 at its 3.3 V logic level.
 3. Never apply 5 V to ESP32 GPIO16/21/22/25/26.
 4. Keep motor/actuator supplies separate from logic supplies; size wiring, fuses and DC contactors for real stall/inrush current.
 5. First test with motor power disconnected: verify SBUS frames and all 16 channels, I²C/PCA9685 detection, 5 V PWM HIGH level, STEP/DIR levels, relay polarity and neutral outputs.
