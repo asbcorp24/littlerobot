@@ -179,8 +179,8 @@ details summary{cursor:pointer;font-weight:650} .dangerText{color:#fca5a5}
 <div class="card"><h2>Управление</h2>
 <div class="row"><label for="source">Источник команд</label><select id="source" onchange="setSource(this.value)"><option value="rc">Радиопульт SBUS</option><option value="wifi">Телефон Wi-Fi</option></select></div>
 <div class="sticks">
- <div class="stickbox"><div class="sticktitle">ЛЕВЫЙ ДЖОЙСТИК · ГАЗ</div><div id="throttleStick" class="stick disabled" data-axis="throttle" role="slider" aria-label="Газ" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0"><div id="throttleKnob" class="knob"></div></div><div class="stickvalue" id="throttleVal">0%</div></div>
- <div class="stickbox"><div class="sticktitle">ПРАВЫЙ ДЖОЙСТИК · ПОВОРОТ</div><div id="steerStick" class="stick disabled" data-axis="steer" role="slider" aria-label="Поворот" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0"><div id="steerKnob" class="knob"></div></div><div class="stickvalue" id="steerVal">0%</div></div>
+ <div class="stickbox"><div class="sticktitle" id="leftStickTitle">ЛЕВЫЙ ДЖОЙСТИК · ГАЗ</div><div id="throttleStick" class="stick disabled" data-axis="throttle" role="slider" aria-label="Газ" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0"><div id="throttleKnob" class="knob"></div></div><div class="stickvalue" id="throttleVal">0%</div></div>
+ <div class="stickbox"><div class="sticktitle" id="rightStickTitle">ПРАВЫЙ ДЖОЙСТИК · ПОВОРОТ</div><div id="steerStick" class="stick disabled" data-axis="steer" role="slider" aria-label="Поворот" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0"><div id="steerKnob" class="knob"></div></div><div class="stickvalue" id="steerVal">0%</div></div>
 </div>
 <div id="stickHint" class="controlhint">Выбери «Телефон Wi-Fi» в источнике команд, чтобы включить джойстики.</div>
 <div class="axis"><label><span>Шаговый двигатель</span><b id="stepperVal">0%</b></label><input id="stepper" type="range" min="-100" max="100" value="0" oninput="setAxis('stepper',this.value)"></div>
@@ -216,7 +216,7 @@ function resetManualControls(){cmd={throttle:0,steer:0,brush:0,actuator:0,steppe
 function syncControlEnabled(){const enabled=source==='wifi';document.querySelectorAll('.stick').forEach(x=>x.classList.toggle('disabled',!enabled));document.querySelectorAll('[data-hold]').forEach(x=>x.disabled=!enabled);document.getElementById('stepper').disabled=!enabled;document.getElementById('stickHint').textContent=enabled?'Удерживай джойстик: отпусти — команда сразу вернётся в ноль.':'Выбери «Телефон Wi-Fi» в источнике команд, чтобы включить джойстики.'}
 function setSource(v){resetManualControls();source=v;syncControlEnabled();post('/api/source',{source:v}).catch(()=>{})}
 function togglePower(){post('/api/power',{enabled:!power}).then(update).catch(()=>alert('Нет ответа ESP32'))}
-function stopAll(){cmd={throttle:0,steer:0,brush:0,actuator:0,stepper:0};['throttle','steer','stepper'].forEach(k=>document.getElementById(k).value=0);post('/api/stop',{}).then(update)}
+function stopAll(){resetManualControls();post('/api/stop',{}).then(update)}
 function startRecord(){post('/api/record/start',{title:document.getElementById('routeName').value}).then(r=>{if(!r.ok)alert(r.error||'Не удалось начать запись');update();loadRecords()})}
 function stopRecord(){post('/api/record/stop',{}).then(()=>{update();loadRecords()})}
 function playFile(file){if(!confirm('Воспроизвести маршрут '+file+'? Убедись, что зона движения свободна.'))return;post('/api/play',{file}).then(r=>{if(!r.ok)alert(r.error||'Не удалось запустить');update()})}
@@ -234,7 +234,10 @@ document.getElementById('sbus').style.color=s.sbus?'#4ade80':'#fca5a5';
 document.getElementById('sourceLabel').textContent=source==='rc'?'Радиопульт':'Телефон';
 document.getElementById('mixBadge').textContent=s.mix==='esp'?'● MIX ESP32':'● MIX TX';
 document.getElementById('mixBadge').style.color=s.mix==='esp'?'#4ade80':'#93c5fd';
-document.getElementById('stickHint').textContent=source==='wifi'?(s.mix==='esp'?'MIX ESP: газ и поворот смешиваются в команды левой и правой гусениц. Отпусти джойстики для остановки.':'MIX TX: значения джойстиков передаются в два канала отдельно. Отпусти джойстики для остановки.'):'Выбери «Телефон Wi-Fi» в источнике команд, чтобы включить джойстики.';
+const espMix=s.mix==='esp';
+document.getElementById('leftStickTitle').textContent=espMix?'ЛЕВЫЙ ДЖОЙСТИК · ГАЗ':'ЛЕВЫЙ ДЖОЙСТИК · ЛЕВАЯ ГУСЕНИЦА';
+document.getElementById('rightStickTitle').textContent=espMix?'ПРАВЫЙ ДЖОЙСТИК · ПОВОРОТ':'ПРАВЫЙ ДЖОЙСТИК · ПРАВАЯ ГУСЕНИЦА';
+document.getElementById('stickHint').textContent=source==='wifi'?(espMix?'MIX ESP: левый джойстик задаёт газ, правый — поворот. ESP32 смешивает команды для гусениц.':'MIX TX: джойстики независимо управляют левой и правой гусеницами.'):'Выбери «Телефон Wi-Fi» в источнике команд, чтобы включить джойстики.';
 document.getElementById('runMode').textContent=s.playing?'ВОСПРОИЗВЕДЕНИЕ':s.recording?'ЗАПИСЬ':'Ручное управление';
 const actuatorEl=document.getElementById('actuatorState');actuatorEl.textContent=s.actuatorLocked?'БЛОКИРОВКА':s.actuatorActive?'ДВИЖЕТСЯ':'ГОТОВ';actuatorEl.style.color=s.actuatorLocked?'#fca5a5':s.actuatorActive?'#fbbf24':'#4ade80';
 document.getElementById('recState').textContent=s.recording?'● Идёт запись':'Запись не ведётся';if(!settingsLoaded){document.getElementById('mix').value=s.mix;document.getElementById('deadzone').value=s.deadzone;document.getElementById('deadVal').textContent=s.deadzone+' мкс';document.getElementById('sensitivity').value=s.sensitivity;document.getElementById('sensVal').textContent=s.sensitivity+'%';document.querySelectorAll('.invert').forEach((x,i)=>x.checked=!!s.invert[i]);settingsLoaded=true;}
