@@ -450,19 +450,25 @@ bool controlFresh() {
   return wifiCommandSeen && (millis() - lastWifiCommandMs <= WIFI_COMMAND_TIMEOUT_MS);
 }
 
-bool playbackOperatorOverride() {
-  if (controlSource == "rc") {
-    for (uint8_t ch = 0; ch < 8; ++ch) {
-      if (fabsf(sbusNormalized(ch)) > 0.15f) return true;
-    }
-    return false;
+float pulseToNormalized(uint8_t output, uint16_t pulse) {
+  pulse = clampPulse(pulse);
+  float value = 0.0f;
+  if (pulse < pulseCenter[output]) {
+    const uint16_t span = pulseCenter[output] - pulseMin[output];
+    value = span ? (float)((int)pulse - (int)pulseCenter[output]) / span : 0.0f;
+  } else {
+    const uint16_t span = pulseMax[output] - pulseCenter[output];
+    value = span ? (float)(pulse - pulseCenter[output]) / span : 0.0f;
   }
-  const float effectiveThrottle = wifiCruiseActive ? wifiCruiseThrottle : wifiThrottle;
-  if (fabsf(effectiveThrottle) > 0.15f || fabsf(wifiSteering) > 0.15f) return true;
-  for (uint8_t i = 0; i < 6; ++i) {
-    if (abs((int)wifiChannelPulse[i] - 1500) > 100) return true;
-  }
-  return false;
+  if (invertChannel[output]) value = -value;
+  return constrain(value, -1.0f, 1.0f);
+}
+
+float livePlaybackSteering() {
+  // During playback CH2 on the transmitter or the phone's right stick
+  // adds a steering correction without changing the recorded throttle.
+  const float raw = (controlSource == "rc") ? sbusNormalized(1) : wifiSteering;
+  return applyDeadzone(raw) * ((float)steeringSensitivity / 100.0f);
 }
 
 bool inputsNeutral() {
@@ -651,8 +657,22 @@ void playbackTick() {
   if (!playing || !playbackHasFrame) return;
   uint32_t elapsed = millis() - playbackStartMs;
   if (elapsed < playbackFrame.tMs) return;
-  for (uint8_t i = 0; i < PWM_OUTPUT_COUNT; ++i) outputPulse[i] = clampPulse(playbackFrame.pulse[i]);
+
+  // Keep the recorded route as the base movement. Decode its left/right
+  // track commands, then add the operator's live steering correction.
+  const float routeLeft = pulseToNormalized(0, playbackFrame.pulse[0]);
+  const float routeRight = pulseToNormalized(1, playbackFrame.pulse[1]);
+  const float routeThrottle = (routeLeft + routeRight) * 0.5f;
+  const float routeTurn = (routeLeft - routeRight) * 0.5f;
+  const float turn = routeTurn + livePlaybackSteering();
+
+  outputPulse[0] = normalizedToPulse(0, constrain(routeThrottle + turn, -1.0f, 1.0f), false);
+  outputPulse[1] = normalizedToPulse(1, constrain(routeThrottle - turn, -1.0f, 1.0f), false);
+  for (uint8_t i = 2; i < PWM_OUTPUT_COUNT; ++i) {
+    outputPulse[i] = clampPulse(playbackFrame.pulse[i]);
+  }
   writeAllOutputs();
+
   if (!readNextPlaybackFrame()) {
     stopPlayback(true);
     setPowerEnabled(false);
@@ -788,10 +808,25 @@ void handleSource() {
   if (requested != "rc" && requested != "wifi") return sendResult(false, "Неизвестный источник");
   if (requested != controlSource) {
     if (recording) stopRecording();
-    if (playing) stopPlayback();
-    setPowerEnabled(false);
-    controlSource = requested;
-    setNeutralOutputs();
+    if (playing) {
+      // Playback keeps running when the operator changes between RC and Wi-Fi.
+      // Start the new Wi-Fi control heartbeat in neutral; the next phone
+      // joystick packet will take over steering immediately.
+      wifiCruiseActive = false;
+      wifiCruiseThrottle = 0.0f;
+      if (requested == "wifi") {
+        wifiThrottle = 0.0f;
+        wifiSteering = 0.0f;
+        for (uint8_t i = 0; i < 6; ++i) wifiChannelPulse[i] = 1500;
+        wifiCommandSeen = true;
+        lastWifiCommandMs = millis();
+      }
+      controlSource = requested;
+    } else {
+      setPowerEnabled(false);
+      controlSource = requested;
+      setNeutralOutputs();
+    }
   }
   sendResult(true);
 }
@@ -934,7 +969,9 @@ void loop() {
   uint32_t now = millis();
 
   if (playing) {
-    if (!controlFresh() || playbackOperatorOverride()) {
+    // Any movement of the live steering control is an overlay, not a request
+    // to abort the route. Only loss of the selected control link is a failsafe.
+    if (!controlFresh()) {
       stopPlayback();
       setPowerEnabled(false);
     } else {
