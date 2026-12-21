@@ -196,12 +196,12 @@ details summary{cursor:pointer;font-weight:650} .dangerText{color:#fca5a5}
 <div class="card"><h2>Запись и воспроизведение</h2><div class="row"><input id="routeName" placeholder="Название маршрута" style="flex:1;min-width:0"><button class="danger" onclick="startRecord()">● REC</button></div>
 <div class="row" style="margin-top:9px"><span class="small" id="recState">Запись не ведётся</span><button onclick="stopRecord()">■ Завершить запись</button><button onclick="stopPlay()">Стоп PLAY</button></div>
 <div id="records" style="margin-top:8px"><div class="small">Загрузка записей…</div></div>
-<div class="small" style="margin-top:8px">PWM 0 — левая гусеница · PWM 1 — правая · PWM 2 — актуатор через 2CH PWM-реле · PWM 3 — щётка. Записываются все четыре итоговых сигнала с шагом 20 мс. Воспроизведение требует включённого питания и активной связи с оператором.</div></div>
+<div class="small" style="margin-top:8px">PCA PWM0–PWM7 соответствуют SBUS CH1–CH8. PWM15 (шестнадцатый выход) управляет питанием. Записываются все восемь PWM-выходов и STEP/DIR CH8 с шагом 250 мс. Воспроизведение требует включённого питания и активной связи с оператором.</div></div>
 <div class="card"><details><summary>Настройки</summary><div style="margin-top:12px">
 <div class="row"><label>Микширование</label><select id="mix" onchange="saveSettings()"><option value="tx">MIX пульта</option><option value="esp">MIX ESP32</option></select></div>
 <div class="axis"><label><span>Нейтральная зона ходовых</span><b id="deadVal">50 мкс</b></label><input id="deadzone" type="range" min="0" max="150" step="5" value="50" oninput="deadVal.textContent=this.value+' мкс'" onchange="saveSettings()"></div>
 <div class="axis"><label><span>Чувствительность руля</span><b id="sensVal">100%</b></label><input id="sensitivity" type="range" min="25" max="200" step="5" value="100" oninput="sensVal.textContent=this.value+'%'" onchange="saveSettings()"></div>
-<div class="small">SBUS: CH1 — левая гусеница; CH2 — правая; CH3/CH4 игнорируются; CH5 — актуатор; CH6 ниже 1475 мкс — запись, выше 1525 мкс — воспроизведение, центр — остановка/разрешение переключателя; CH7 — щётка; CH8 — шаговый двигатель. Для CH6 сначала верни переключатель в центр. MIX ESP/TX влияет только на управление с Wi-Fi.</div>
+<div class="small">SBUS: CH1 и CH2 — ходовые каналы; CH3–CH8 передаются на соответствующие выходы PCA. CH6 в режиме RC дополнительно переключает REC/PLAY: ниже 1475 мкс — запись, выше 1525 мкс — воспроизведение, центр — остановка/перевооружение. CH8 также управляет STEP/DIR. Типы элементов управления CH3–CH8 задаются отдельно для Wi-Fi пульта. MIX ESP/TX влияет только на управление с Wi-Fi.</div>
 <div id="invertList" style="margin-top:10px"><label><input class="invert" type="checkbox"> Инверсия левой гусеницы</label><br><label><input class="invert" type="checkbox"> Инверсия правой гусеницы</label></div>
 <div id="channelModeSettings" class="channelModeSettings"></div>
 <button class="full primary" style="margin-top:10px" onclick="saveSettings()">Сохранить настройки</button>
@@ -660,6 +660,7 @@ bool readNextPlaybackFrame() {
     playbackFrame.tMs = oldFrame.tMs;
     for (uint8_t i = 0; i < 4; ++i) playbackFrame.pulse[i] = oldFrame.pulse[i];
     for (uint8_t i = 4; i < 8; ++i) playbackFrame.pulse[i] = 1500;
+    playbackFrame.stepper = oldFrame.stepper;
   } else if (playbackRouteVersion == 3) {
     if (playbackFile.available() < (int)sizeof(RouteFrame)) { playbackHasFrame = false; return false; }
     if (playbackFile.read((uint8_t *)&playbackFrame, sizeof(RouteFrame)) != sizeof(RouteFrame)) { playbackHasFrame = false; return false; }
