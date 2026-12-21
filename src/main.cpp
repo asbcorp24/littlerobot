@@ -6,7 +6,6 @@
 #include <Preferences.h>
 #include <ArduinoJson.h>
 #include <Adafruit_PWMServoDriver.h>
-#include <driver/ledc.h>
 
 // LittleRobot: ESP32-WROOM-32 + Microzone MC8RE-V2 SBUS + TXS0108E + PCA9685.
 // SBUS is connected directly to GPIO16; ESP32 UART2 performs hardware RX inversion.
@@ -18,9 +17,6 @@ static constexpr int I2C_SDA_PIN = 21; // TXS0108E A1/LV1 -> B1/HV1 -> PCA9685 S
 static constexpr int I2C_SCL_PIN = 22; // TXS0108E A2/LV2 -> B2/HV2 -> PCA9685 SCL;
 static constexpr int PCA_OE_PIN = 23;       // HIGH disables PCA9685 outputs
 static constexpr int MIX_SWITCH_PIN = 13;   // optional: LOW = ESP mix, HIGH = TX mix
-static constexpr int STEPPER_STEP_PIN = 25; // through TXS0108E to driver STEP
-static constexpr int STEPPER_DIR_PIN = 26;  // through TXS0108E to driver DIR
-static constexpr bool STEPPER_DIR_INVERT = false;
 // GPIO14 is free; motor power command is on PCA9685 PWM16.
 
 // MC8RE-V2 SBUS is inverted. Use the ESP32 UART peripheral's hardware RX
@@ -41,10 +37,6 @@ static constexpr uint32_t SBUS_TIMEOUT_MS = 100;
 static constexpr uint32_t WIFI_COMMAND_TIMEOUT_MS = 600;
 static constexpr uint32_t CONTROL_TICK_MS = 20;
 static constexpr uint32_t RECORD_INTERVAL_MS = 250; // 4 recorded frames per second
-static constexpr uint32_t STEPPER_MIN_HZ = 80;
-static constexpr uint32_t STEPPER_MAX_HZ = 1500;
-static constexpr uint16_t RECORD_SWITCH_LOW_US = 1475;
-static constexpr uint16_t RECORD_SWITCH_HIGH_US = 1525;
 static constexpr size_t MAX_ROUTE_BYTES = 512 * 1024;
 
 static const char *AP_SSID = "LittleRobot";
@@ -65,7 +57,7 @@ bool sbusFailsafe = false;
 bool sbusFrameLost = false;
 bool wifiCommandSeen = false;
 
-uint16_t sbusChannels[16] = {};
+uint16_t sbusChannels[8] = {};
 uint8_t sbusFrame[25] = {};
 uint8_t sbusIndex = 0;
 uint32_t lastSbusFrameMs = 0;
@@ -85,13 +77,6 @@ float wifiSteering = 0.0f;
 uint16_t wifiChannelPulse[6] = {1500, 1500, 1500, 1500, 1500, 1500}; // CH3-CH8 in Wi-Fi mode
 uint8_t channelMode[6] = {0, 0, 0, 0, 0, 0}; // 0 = 3-position switch, 1 = rotary dial
 uint32_t lastWifiCommandMs = 0;
-bool stepperReady = false;
-bool stepperRunning = false;
-bool stepperDirForward = true;
-bool stepperDirInitialized = false;
-int16_t stepperCommand = 0;
-bool rcRecordSwitchArmed = false;
-int8_t rcRecordSwitchPosition = 0; // -1 record, 0 stop/arm, +1 playback
 
 uint16_t outputPulse[PWM_OUTPUT_COUNT] = {1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500};
 uint32_t lastControlTickMs = 0;
@@ -101,7 +86,7 @@ uint32_t lastStatusLogMs = 0;
 #pragma pack(push, 1)
 struct RouteHeader {
   char magic[4];       // "LRB1"
-  uint16_t version;    // 1 = 4 PWM, 2 = 4 PWM + STEP/DIR, 3 = 8 PWM
+  uint16_t version;    // v1-v3 are legacy; v4 = 8 PWM only
   uint16_t reserved;
   char title[32];
 };
@@ -114,10 +99,14 @@ struct RouteFrameV2 {
   uint16_t pulse[4];
   int16_t stepper;
 };
-struct RouteFrame {
+struct RouteFrameV3 {
   uint32_t tMs;
   uint16_t pulse[8];
   int16_t stepper;
+};
+struct RouteFrame {
+  uint32_t tMs;
+  uint16_t pulse[8];
 };
 #pragma pack(pop)
 
@@ -196,12 +185,12 @@ details summary{cursor:pointer;font-weight:650} .dangerText{color:#fca5a5}
 <div class="card"><h2>Запись и воспроизведение</h2><div class="row"><input id="routeName" placeholder="Название маршрута" style="flex:1;min-width:0"><button class="danger" onclick="startRecord()">● REC</button></div>
 <div class="row" style="margin-top:9px"><span class="small" id="recState">Запись не ведётся</span><button onclick="stopRecord()">■ Завершить запись</button><button onclick="stopPlay()">Стоп PLAY</button></div>
 <div id="records" style="margin-top:8px"><div class="small">Загрузка записей…</div></div>
-<div class="small" style="margin-top:8px">PCA PWM0–PWM7 соответствуют SBUS CH1–CH8. PWM15 (шестнадцатый выход) управляет питанием. Записываются все восемь PWM-выходов и STEP/DIR CH8 с шагом 250 мс. Воспроизведение требует включённого питания и активной связи с оператором.</div></div>
+<div class="small" style="margin-top:8px">PCA PWM0–PWM7 соответствуют SBUS CH1–CH8. PWM15 (шестнадцатый выход) управляет питанием. Записываются только восемь PWM-выходов с шагом 250 мс. Запись и воспроизведение запускаются кнопками веб-интерфейса.</div></div>
 <div class="card"><details><summary>Настройки</summary><div style="margin-top:12px">
 <div class="row"><label>Микширование</label><select id="mix" onchange="saveSettings()"><option value="tx">MIX пульта</option><option value="esp">MIX ESP32</option></select></div>
 <div class="axis"><label><span>Нейтральная зона ходовых</span><b id="deadVal">50 мкс</b></label><input id="deadzone" type="range" min="0" max="150" step="5" value="50" oninput="deadVal.textContent=this.value+' мкс'" onchange="saveSettings()"></div>
 <div class="axis"><label><span>Чувствительность руля</span><b id="sensVal">100%</b></label><input id="sensitivity" type="range" min="25" max="200" step="5" value="100" oninput="sensVal.textContent=this.value+'%'" onchange="saveSettings()"></div>
-<div class="small">SBUS: CH1 и CH2 — ходовые каналы; CH3–CH8 передаются на соответствующие выходы PCA. CH6 в режиме RC дополнительно переключает REC/PLAY: ниже 1475 мкс — запись, выше 1525 мкс — воспроизведение, центр — остановка/перевооружение. CH8 также управляет STEP/DIR. Типы элементов управления CH3–CH8 задаются отдельно для Wi-Fi пульта. MIX ESP/TX влияет только на управление с Wi-Fi.</div>
+<div class="small">SBUS CH1–CH8 передаются на соответствующие выходы PCA9685. Все восемь каналов являются обычными PWM-каналами без специальных функций. Типы элементов управления CH3–CH8 задаются отдельно для Wi-Fi пульта. Запись и воспроизведение маршрутов доступны только через веб-интерфейс.</div>
 <div id="invertList" style="margin-top:10px"><label><input class="invert" type="checkbox"> Инверсия левой гусеницы</label><br><label><input class="invert" type="checkbox"> Инверсия правой гусеницы</label></div>
 <div id="channelModeSettings" class="channelModeSettings"></div>
 <button class="full primary" style="margin-top:10px" onclick="saveSettings()">Сохранить настройки</button>
@@ -231,7 +220,7 @@ function deleteFile(file){if(!confirm('Удалить '+file+'?'))return;post('/
 function saveSettings(){const invert=[...document.querySelectorAll('.invert')].map(x=>x.checked);post('/api/settings',{mix:document.getElementById('mix').value,deadzone:Number(document.getElementById('deadzone').value),sensitivity:Number(document.getElementById('sensitivity').value),invert,channelModes}).then(r=>{if(!r.ok)alert(r.error||'Ошибка сохранения')})}
 function renderRecords(items){const el=document.getElementById('records');el.innerHTML='';if(!items.length){el.innerHTML='<div class="small">Записей пока нет</div>';return}items.forEach(x=>{const row=document.createElement('div');row.className='recordrow';const info=document.createElement('div'),title=document.createElement('b'),meta=document.createElement('div');title.textContent=x.title;meta.className='small';meta.textContent=x.duration+' · '+x.frames+' кадров';info.append(title,meta);const actions=document.createElement('div'),play=document.createElement('button'),del=document.createElement('button');play.className='good';play.textContent='▶';play.onclick=()=>playFile(x.file);del.textContent='✕';del.onclick=()=>deleteFile(x.file);actions.append(play,del);row.append(info,actions);el.append(row)})}
 function loadRecords(){fetch('/api/records').then(r=>r.json()).then(j=>renderRecords(j.records||[])).catch(()=>{})}
-function update(){fetch('/api/status').then(r=>r.json()).then(s=>{power=s.power;if(source!==s.source){source=s.source;resetManualControls();syncControlEnabled()}document.getElementById('source').value=source;document.getElementById('power').textContent=power?'ВКЛ':'ВЫКЛ';document.getElementById('powerBtn').textContent=power?'Выключить питание':'Включить питание';document.getElementById('sbus').textContent=s.sbus?'OK':'Нет сигнала';document.getElementById('sbus').style.color=s.sbus?'#4ade80':'#fca5a5';document.getElementById('sourceLabel').textContent=source==='rc'?'Радиопульт':'Телефон';document.getElementById('mixBadge').textContent=s.mix==='esp'?'● MIX ESP32':'● MIX TX';document.getElementById('mixBadge').style.color=s.mix==='esp'?'#4ade80':'#93c5fd';const espMix=s.mix==='esp';document.getElementById('leftStickTitle').textContent=espMix?'ЛЕВЫЙ ДЖОЙСТИК · ГАЗ':'ЛЕВЫЙ ДЖОЙСТИК · ЛЕВАЯ ГУСЕНИЦА';document.getElementById('rightStickTitle').textContent=espMix?'ПРАВЫЙ ДЖОЙСТИК · ПОВОРОТ':'ПРАВЫЙ ДЖОЙСТИК · ПРАВАЯ ГУСЕНИЦА';document.getElementById('stickHint').textContent=source==='wifi'?(espMix?'MIX ESP: левый джойстик задаёт газ, правый — поворот.':'MIX TX: джойстики независимо управляют гусеницами.'):'Выбери «Телефон Wi-Fi», чтобы управлять каналами с телефона.';document.getElementById('runMode').textContent=s.playing?'ВОСПРОИЗВЕДЕНИЕ':s.recording?'ЗАПИСЬ':'Ручное управление';document.getElementById('recState').textContent=s.recording?'● Идёт запись':'Запись не ведётся';if(!settingsLoaded){channelModes=(s.channelModes||[0,0,0,0,0,0]).slice(0,6);while(channelModes.length<6)channelModes.push(0);document.getElementById('mix').value=s.mix;document.getElementById('deadzone').value=s.deadzone;document.getElementById('deadVal').textContent=s.deadzone+' мкс';document.getElementById('sensitivity').value=s.sensitivity;document.getElementById('sensVal').textContent=s.sensitivity+'%';document.querySelectorAll('.invert').forEach((x,i)=>x.checked=!!s.invert[i]);renderChannelSettings();renderChannelControls();settingsLoaded=true}document.getElementById('diag').textContent='Кадров SBUS: '+s.sbusFrames+' · failsafe: '+(s.sbusFailsafe?'ДА':'нет')+' · потеря кадра: '+(s.sbusFrameLost?'ДА':'нет')+' · PCA9685: '+(s.pca?'OK':'ОШИБКА')+' · STEP/DIR: '+(s.stepperReady?'OK':'ОШИБКА')+' '+s.stepperCommand+' · CH6: '+(s.rcRecordMode<0?'REC':s.rcRecordMode>0?'PLAY':'STOP/ARM')+' · LittleFS свободно: '+s.fsFree+' байт';document.getElementById('channels').textContent='SBUS raw CH1–CH8: '+s.channels.join(' / ');document.getElementById('outputs').textContent='PCA PWM1–PWM8: '+s.outputs.join(' / ')+' мкс · PWM16 питание: '+s.powerPwmUs+' мкс'}).catch(()=>{document.getElementById('wifiLamp').className='lamp warn'})}
+function update(){fetch('/api/status').then(r=>r.json()).then(s=>{power=s.power;if(source!==s.source){source=s.source;resetManualControls();syncControlEnabled()}document.getElementById('source').value=source;document.getElementById('power').textContent=power?'ВКЛ':'ВЫКЛ';document.getElementById('powerBtn').textContent=power?'Выключить питание':'Включить питание';document.getElementById('sbus').textContent=s.sbus?'OK':'Нет сигнала';document.getElementById('sbus').style.color=s.sbus?'#4ade80':'#fca5a5';document.getElementById('sourceLabel').textContent=source==='rc'?'Радиопульт':'Телефон';document.getElementById('mixBadge').textContent=s.mix==='esp'?'● MIX ESP32':'● MIX TX';document.getElementById('mixBadge').style.color=s.mix==='esp'?'#4ade80':'#93c5fd';const espMix=s.mix==='esp';document.getElementById('leftStickTitle').textContent=espMix?'ЛЕВЫЙ ДЖОЙСТИК · ГАЗ':'ЛЕВЫЙ ДЖОЙСТИК · ЛЕВАЯ ГУСЕНИЦА';document.getElementById('rightStickTitle').textContent=espMix?'ПРАВЫЙ ДЖОЙСТИК · ПОВОРОТ':'ПРАВЫЙ ДЖОЙСТИК · ПРАВАЯ ГУСЕНИЦА';document.getElementById('stickHint').textContent=source==='wifi'?(espMix?'MIX ESP: левый джойстик задаёт газ, правый — поворот.':'MIX TX: джойстики независимо управляют гусеницами.'):'Выбери «Телефон Wi-Fi», чтобы управлять каналами с телефона.';document.getElementById('runMode').textContent=s.playing?'ВОСПРОИЗВЕДЕНИЕ':s.recording?'ЗАПИСЬ':'Ручное управление';document.getElementById('recState').textContent=s.recording?'● Идёт запись':'Запись не ведётся';if(!settingsLoaded){channelModes=(s.channelModes||[0,0,0,0,0,0]).slice(0,6);while(channelModes.length<6)channelModes.push(0);document.getElementById('mix').value=s.mix;document.getElementById('deadzone').value=s.deadzone;document.getElementById('deadVal').textContent=s.deadzone+' мкс';document.getElementById('sensitivity').value=s.sensitivity;document.getElementById('sensVal').textContent=s.sensitivity+'%';document.querySelectorAll('.invert').forEach((x,i)=>x.checked=!!s.invert[i]);renderChannelSettings();renderChannelControls();settingsLoaded=true}document.getElementById('diag').textContent='Кадров SBUS: '+s.sbusFrames+' · failsafe: '+(s.sbusFailsafe?'ДА':'нет')+' · потеря кадра: '+(s.sbusFrameLost?'ДА':'нет')+' · PCA9685: '+(s.pca?'OK':'ОШИБКА')+' · LittleFS свободно: '+s.fsFree+' байт';document.getElementById('channels').textContent='SBUS raw CH1–CH8: '+s.channels.join(' / ');document.getElementById('outputs').textContent='PCA PWM1–PWM8: '+s.outputs.join(' / ')+' мкс · PWM16 питание: '+s.powerPwmUs+' мкс'}).catch(()=>{document.getElementById('wifiLamp').className='lamp warn'})}
 bindStick('throttle');bindStick('steer');syncControlEnabled();setInterval(()=>{if(source==='wifi')post('/api/manual',cmd).catch(()=>{})},100);document.addEventListener('visibilitychange',()=>{if(document.hidden&&source==='wifi'){resetManualControls();post('/api/manual',cmd).catch(()=>{})}});setInterval(update,500);loadRecords();update();
 </script></body></html>
 )HTML";
@@ -263,62 +252,7 @@ void writeAllOutputs() {
 
 float applyDeadzone(float value);
 
-void stopStepper() {
-  if (stepperReady) {
-    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 0);
-    ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
-  }
-  stepperRunning = false;
-  stepperCommand = 0;
-}
-
-bool setupStepper() {
-  pinMode(STEPPER_DIR_PIN, OUTPUT);
-  digitalWrite(STEPPER_DIR_PIN, STEPPER_DIR_INVERT ? HIGH : LOW);
-  ledc_timer_config_t timerConfig{};
-  timerConfig.speed_mode = LEDC_LOW_SPEED_MODE;
-  timerConfig.duty_resolution = LEDC_TIMER_10_BIT;
-  timerConfig.timer_num = LEDC_TIMER_0;
-  timerConfig.freq_hz = STEPPER_MIN_HZ;
-  timerConfig.clk_cfg = LEDC_AUTO_CLK;
-  if (ledc_timer_config(&timerConfig) != ESP_OK) return false;
-  ledc_channel_config_t channelConfig{};
-  channelConfig.gpio_num = STEPPER_STEP_PIN;
-  channelConfig.speed_mode = LEDC_LOW_SPEED_MODE;
-  channelConfig.channel = LEDC_CHANNEL_0;
-  channelConfig.intr_type = LEDC_INTR_DISABLE;
-  channelConfig.timer_sel = LEDC_TIMER_0;
-  channelConfig.duty = 0;
-  channelConfig.hpoint = 0;
-  if (ledc_channel_config(&channelConfig) != ESP_OK) return false;
-  stepperReady = true;
-  stepperRunning = false;
-  return true;
-}
-
-void updateStepper(float command) {
-  if (!stepperReady) { stepperCommand = 0; return; }
-  float shaped = applyDeadzone(command);
-  if (fabsf(shaped) < 0.001f) { stopStepper(); return; }
-  bool forward = shaped > 0.0f;
-  if (STEPPER_DIR_INVERT) forward = !forward;
-  if (!stepperDirInitialized || forward != stepperDirForward) {
-    stopStepper();
-    digitalWrite(STEPPER_DIR_PIN, forward ? HIGH : LOW);
-    delayMicroseconds(5);
-    stepperDirForward = forward;
-    stepperDirInitialized = true;
-  }
-  uint32_t rate = STEPPER_MIN_HZ + (uint32_t)lroundf(fabsf(shaped) * (STEPPER_MAX_HZ - STEPPER_MIN_HZ));
-  if (ledc_set_freq(LEDC_LOW_SPEED_MODE, LEDC_TIMER_0, rate) == 0) { stopStepper(); return; }
-  ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 512);
-  ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
-  stepperRunning = true;
-  stepperCommand = (int16_t)constrain(lroundf(command * 1000.0f), -1000L, 1000L);
-}
-
 void setNeutralOutputs() {
-  stopStepper();
   for (uint8_t i = 0; i < PWM_OUTPUT_COUNT; ++i) {
     outputPulse[i] = (i < 2) ? pulseCenter[i] : PCA_SPARE_NEUTRAL_US;
   }
@@ -446,15 +380,6 @@ bool parseSbusFrame() {
   sbusChannels[5]  = ((sbusFrame[7] >> 7  | sbusFrame[8] << 1 | sbusFrame[9] << 9) & 0x07FF);
   sbusChannels[6]  = ((sbusFrame[9] >> 2  | sbusFrame[10] << 6) & 0x07FF);
   sbusChannels[7]  = ((sbusFrame[10] >> 5 | sbusFrame[11] << 3) & 0x07FF);
-  sbusChannels[8]  = ((sbusFrame[12]      | sbusFrame[13] << 8) & 0x07FF);
-  sbusChannels[9]  = ((sbusFrame[13] >> 3 | sbusFrame[14] << 5) & 0x07FF);
-  sbusChannels[10] = ((sbusFrame[14] >> 6 | sbusFrame[15] << 2 | sbusFrame[16] << 10) & 0x07FF);
-  sbusChannels[11] = ((sbusFrame[16] >> 1 | sbusFrame[17] << 7) & 0x07FF);
-  sbusChannels[12] = ((sbusFrame[17] >> 4 | sbusFrame[18] << 4) & 0x07FF);
-  sbusChannels[13] = ((sbusFrame[18] >> 7 | sbusFrame[19] << 1 | sbusFrame[20] << 9) & 0x07FF);
-  sbusChannels[14] = ((sbusFrame[20] >> 2 | sbusFrame[21] << 6) & 0x07FF);
-  sbusChannels[15] = ((sbusFrame[21] >> 5 | sbusFrame[22] << 3) & 0x07FF);
-
   uint8_t flags = sbusFrame[23];
   sbusFrameLost = flags & 0x04;
   sbusFailsafe = flags & 0x08;
@@ -516,14 +441,12 @@ bool controlFresh() {
 bool playbackOperatorOverride() {
   if (controlSource == "rc") {
     for (uint8_t ch = 0; ch < 8; ++ch) {
-      if (ch == 5) continue; // CH6 is the record/play selector
       if (fabsf(sbusNormalized(ch)) > 0.15f) return true;
     }
     return false;
   }
   if (fabsf(wifiThrottle) > 0.15f || fabsf(wifiSteering) > 0.15f) return true;
   for (uint8_t i = 0; i < 6; ++i) {
-    if (i == 3) continue; // CH6 is reserved for RC record/play selection
     if (abs((int)wifiChannelPulse[i] - 1500) > 100) return true;
   }
   return false;
@@ -532,7 +455,6 @@ bool playbackOperatorOverride() {
 bool inputsNeutral() {
   if (controlSource == "rc") {
     for (uint8_t ch = 0; ch < 8; ++ch) {
-      if (ch == 5) continue;
       if (fabsf(sbusNormalized(ch)) > 0.08f) return false;
     }
     return true;
@@ -574,8 +496,6 @@ void calculateManualOutputs() {
     outputPulse[1] = normalizedToPulse(1, right, true);
     for (uint8_t i = 0; i < 6; ++i) outputPulse[i + 2] = constrain(wifiChannelPulse[i], 1000, 2000);
   }
-  float stepperInput = (controlSource == "rc") ? sbusNormalized(7) : ((float)wifiChannelPulse[5] - 1500.0f) / 500.0f;
-  updateStepper(stepperInput); // CH8 also remains available as PCA PWM8
   writeAllOutputs();
 }
 
@@ -605,7 +525,7 @@ bool startRecording(const String &title) {
 
   memset(&routeHeader, 0, sizeof(routeHeader));
   memcpy(routeHeader.magic, "LRB1", 4);
-  routeHeader.version = 3;
+  routeHeader.version = 4;
   String safeTitle = title;
   safeTitle.trim();
   if (!safeTitle.length()) safeTitle = "Route";
@@ -640,7 +560,6 @@ void recordTick() {
   RouteFrame frame{};
   frame.tMs = now - recordStartMs;
   for (uint8_t i = 0; i < PWM_OUTPUT_COUNT; ++i) frame.pulse[i] = outputPulse[i];
-  frame.stepper = stepperCommand;
   if (recordFile.write((const uint8_t *)&frame, sizeof(frame)) != sizeof(frame)) {
     stopRecording();
     return;
@@ -669,8 +588,13 @@ bool readNextPlaybackFrame() {
     playbackFrame.tMs = oldFrame.tMs;
     for (uint8_t i = 0; i < 4; ++i) playbackFrame.pulse[i] = oldFrame.pulse[i];
     for (uint8_t i = 4; i < 8; ++i) playbackFrame.pulse[i] = 1500;
-    playbackFrame.stepper = oldFrame.stepper;
   } else if (playbackRouteVersion == 3) {
+    if (playbackFile.available() < (int)sizeof(RouteFrameV3)) { playbackHasFrame = false; return false; }
+    RouteFrameV3 oldFrame{};
+    if (playbackFile.read((uint8_t *)&oldFrame, sizeof(oldFrame)) != sizeof(oldFrame)) { playbackHasFrame = false; return false; }
+    playbackFrame.tMs = oldFrame.tMs;
+    for (uint8_t i = 0; i < 8; ++i) playbackFrame.pulse[i] = oldFrame.pulse[i];
+  } else if (playbackRouteVersion == 4) {
     if (playbackFile.available() < (int)sizeof(RouteFrame)) { playbackHasFrame = false; return false; }
     if (playbackFile.read((uint8_t *)&playbackFrame, sizeof(RouteFrame)) != sizeof(RouteFrame)) { playbackHasFrame = false; return false; }
   } else { playbackHasFrame = false; return false; }
@@ -688,7 +612,7 @@ bool startPlayback(const String &fileName) {
   if (!playbackFile) return false;
   RouteHeader header{};
   if (playbackFile.read((uint8_t *)&header, sizeof(header)) != sizeof(header) ||
-      memcmp(header.magic, "LRB1", 4) != 0 || (header.version != 1 && header.version != 2 && header.version != 3)) {
+      memcmp(header.magic, "LRB1", 4) != 0 || (header.version != 1 && header.version != 2 && header.version != 3 && header.version != 4)) {
     playbackFile.close();
     return false;
   }
@@ -730,51 +654,11 @@ String latestRouteFile() {
   return best;
 }
 
-int8_t recordPlaySwitchPosition() {
-  // CH6: center band is 1475-1525 us to avoid switch jitter.
-  int raw = sbusChannels[5];
-  uint16_t pulseUs = (uint16_t)constrain(1000 + (raw - 172) * 1000 / 1639, 800, 2200);
-  if (pulseUs < RECORD_SWITCH_LOW_US) return -1;
-  if (pulseUs > RECORD_SWITCH_HIGH_US) return 1;
-  return 0;
-}
-
-void updateRcRecordPlaySwitch() {
-  if (controlSource != "rc") return;
-  if (!controlFresh()) {
-    rcRecordSwitchArmed = false;
-    rcRecordSwitchPosition = 0;
-    return;
-  }
-  int8_t position = recordPlaySwitchPosition();
-  if (position == 0) {
-    if (recording) stopRecording();
-    if (playing) { stopPlayback(true); setPowerEnabled(false); }
-    rcRecordSwitchArmed = true;
-    rcRecordSwitchPosition = 0;
-    return;
-  }
-  if (!rcRecordSwitchArmed || position == rcRecordSwitchPosition) return;
-  rcRecordSwitchPosition = position;
-  if (!powerEnabled) return;
-  if (position < 0) {
-    if (playing) stopPlayback(true);
-    if (!recording) startRecording("RC_route");
-  } else {
-    if (recording) stopRecording();
-    if (!playing) {
-      String latest = latestRouteFile();
-      if (latest.length()) startPlayback(latest);
-    }
-  }
-}
-
 void playbackTick() {
   if (!playing || !playbackHasFrame) return;
   uint32_t elapsed = millis() - playbackStartMs;
   if (elapsed < playbackFrame.tMs) return;
   for (uint8_t i = 0; i < PWM_OUTPUT_COUNT; ++i) outputPulse[i] = clampPulse(playbackFrame.pulse[i]);
-  updateStepper((float)playbackFrame.stepper / 1000.0f);
   writeAllOutputs();
   if (!readNextPlaybackFrame()) {
     stopPlayback(true);
@@ -800,9 +684,6 @@ void handleStatus() {
   doc["powerPwmUs"] = powerEnabled ? 2000 : 0;
   JsonArray modes = doc["channelModes"].to<JsonArray>();
   for (uint8_t i = 0; i < 6; ++i) modes.add(channelMode[i]);
-  doc["stepperReady"] = stepperReady;
-  doc["stepperCommand"] = stepperCommand;
-  doc["rcRecordMode"] = rcRecordSwitchPosition;
   doc["recording"] = recording;
   doc["playing"] = playing;
   doc["source"] = controlSource;
@@ -830,8 +711,8 @@ void handleRecords() {
         RouteHeader h{};
         file.seek(0);
         if (file.read((uint8_t *)&h, sizeof(h)) == sizeof(h) && memcmp(h.magic, "LRB1", 4) == 0) {
-          uint32_t frameSize = h.version == 1 ? sizeof(RouteFrameV1) : (h.version == 2 ? sizeof(RouteFrameV2) : sizeof(RouteFrame));
-          uint32_t frames = (h.version == 1 || h.version == 2 || h.version == 3) ? (file.size() - sizeof(RouteHeader)) / frameSize : 0;
+          uint32_t frameSize = h.version == 1 ? sizeof(RouteFrameV1) : (h.version == 2 ? sizeof(RouteFrameV2) : (h.version == 3 ? sizeof(RouteFrameV3) : sizeof(RouteFrame)));
+          uint32_t frames = (h.version >= 1 && h.version <= 4) ? (file.size() - sizeof(RouteHeader)) / frameSize : 0;
           JsonObject item = list.add<JsonObject>();
           item["file"] = name.startsWith("/") ? name.substring(1) : name;
           item["title"] = String(h.title);
@@ -847,6 +728,9 @@ void handleRecords() {
                 RouteFrameV2 lastFrame{};
                 if (file.read((uint8_t *)&lastFrame, sizeof(lastFrame)) == sizeof(lastFrame)) durationMs = lastFrame.tMs;
               } else if (h.version == 3) {
+                RouteFrameV3 lastFrame{};
+                if (file.read((uint8_t *)&lastFrame, sizeof(lastFrame)) == sizeof(lastFrame)) durationMs = lastFrame.tMs;
+              } else if (h.version == 4) {
                 RouteFrame lastFrame{};
                 if (file.read((uint8_t *)&lastFrame, sizeof(lastFrame)) == sizeof(lastFrame)) durationMs = lastFrame.tMs;
               }
@@ -1001,7 +885,6 @@ void setup() {
 
   fsReady = LittleFS.begin(true); // first boot formats an empty LittleFS partition if needed
   loadSettings();
-  stepperReady = setupStepper();
   setNeutralOutputs();
 
   SBusSerial.begin(100000, SERIAL_8E2, SBUS_RX_PIN, -1, SBUS_INVERTED);
@@ -1018,13 +901,12 @@ void setup() {
                 pcaReady ? "OK" : "NOT FOUND",
                 fsReady ? "OK" : "NOT MOUNTED",
                 SBUS_INVERTED ? "yes" : "no");
-  Serial.printf("SBUS CH1-CH8 -> PCA PWM1-PWM8; PCA PWM16 power starts LOW; STEP/DIR=%s\n", stepperReady ? "OK" : "NOT READY");
+  Serial.println("SBUS CH1-CH8 -> PCA PWM1-PWM8; PCA PWM16 power starts LOW.");
 }
 
 void loop() {
   readSbus();
   server.handleClient();
-  updateRcRecordPlaySwitch();
 
   uint32_t now = millis();
 
@@ -1053,12 +935,11 @@ void loop() {
 
   if (now - lastStatusLogMs >= 1000) {
     lastStatusLogMs = now;
-    Serial.printf("SBUS=%d failsafe=%d lost=%d frames=%lu CH1-CH8 raw=%u,%u,%u,%u,%u,%u,%u,%u | source=%s power=%d PWM16=%u rec=%d play=%d CH6=%d PCA=%d | PWM1-8=%u,%u,%u,%u,%u,%u,%u,%u\n",
+    Serial.printf("SBUS=%d failsafe=%d lost=%d frames=%lu CH1-CH8 raw=%u,%u,%u,%u,%u,%u,%u,%u | source=%s power=%d PWM16=%u rec=%d play=%d PCA=%d | PWM1-8=%u,%u,%u,%u,%u,%u,%u,%u\n",
       sbusValid, sbusFailsafe, sbusFrameLost, (unsigned long)sbusFrameCount,
       sbusChannels[0], sbusChannels[1], sbusChannels[2], sbusChannels[3],
       sbusChannels[4], sbusChannels[5], sbusChannels[6], sbusChannels[7],
-      controlSource.c_str(), powerEnabled, powerEnabled ? 2000 : 0, recording, playing,
-      rcRecordSwitchPosition, pcaReady,
+      controlSource.c_str(), powerEnabled, powerEnabled ? 2000 : 0, recording, playing, pcaReady,
       outputPulse[0], outputPulse[1], outputPulse[2], outputPulse[3],
       outputPulse[4], outputPulse[5], outputPulse[6], outputPulse[7]);
   }
