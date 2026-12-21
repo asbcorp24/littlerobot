@@ -108,7 +108,7 @@ TXS0108E is a logic translator, not a power driver. Before connecting STEP/DIR d
 | OE | ESP32 GPIO23; LOW keeps PWM outputs enabled |
 | V+ | Not used for these signal-only modules; do not connect the motor battery here |
 
-Firmware configures `pca.setOutputMode(true)` (push-pull/totem-pole) and 50 Hz PWM. With PCA9685 VCC supplied at 5 V, the PWM HIGH level is 5 V. PWM outputs are signal lines only; they do not power the connected modules.
+Firmware configures `pca.setOutputMode(true)` (push-pull/totem-pole) and 50 Hz PWM. With PCA9685 VCC supplied at 5 V, the PWM HIGH level is 5 V. PWM outputs are signal lines only; they do not power the connected modules. At startup firmware initializes all 16 PCA9685 channels to 1500 µs at 50 Hz. Channels 0–3 are actively controlled; channels 4–15 remain at neutral as spare outputs until assigned in firmware.
 
 Keep PCA9685 OE LOW as configured. Add a 10 kΩ pull-down from OE to GND so outputs remain enabled while ESP32 GPIO23 is in reset/high-impedance state. GPIO23 is also driven LOW by firmware after boot.
 
@@ -118,7 +118,7 @@ Keep PCA9685 OE LOW as configured. Add a 10 kΩ pull-down from OE to GND so outp
 | PWM1 | Right track RC throttle/reverse converter |
 | PWM2 | Two-channel RC PWM relay module for the actuator |
 | PWM3 | Brush RC throttle/reverse converter |
-| PWM4–PWM15 | Spare |
+| PWM4–PWM15 | Spare PWM outputs; initialized to neutral 1500 µs at 50 Hz |
 
 PWM calibration defaults to 1000/1500/2000 µs at 50 Hz. Calibrate each module's neutral and endpoints with a servo tester or oscilloscope before connecting motor power.
 
