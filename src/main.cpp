@@ -74,6 +74,8 @@ uint16_t pulseMax[4] = {2000, 2000, 2000, 2000};
 
 float wifiThrottle = 0.0f;
 float wifiSteering = 0.0f;
+bool wifiCruiseActive = false;
+float wifiCruiseThrottle = 0.0f;
 uint16_t wifiChannelPulse[6] = {1500, 1500, 1500, 1500, 1500, 1500}; // CH3-CH8 in Wi-Fi mode
 uint8_t channelMode[6] = {0, 0, 0, 0, 0, 0}; // 0 = 3-position switch, 1 = rotary dial
 uint32_t lastWifiCommandMs = 0;
@@ -178,6 +180,8 @@ details summary{cursor:pointer;font-weight:650} .dangerText{color:#fca5a5}
  <div class="stickbox"><div class="sticktitle" id="leftStickTitle">ЛЕВЫЙ ДЖОЙСТИК · ГАЗ</div><div id="throttleStick" class="stick disabled" data-axis="throttle" role="slider" aria-label="Газ" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0"><div id="throttleKnob" class="knob"></div></div><div class="stickvalue" id="throttleVal">0%</div></div>
  <div class="stickbox"><div class="sticktitle" id="rightStickTitle">ПРАВЫЙ ДЖОЙСТИК · ПОВОРОТ</div><div id="steerStick" class="stick disabled" data-axis="steer" role="slider" aria-label="Поворот" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0"><div id="steerKnob" class="knob"></div></div><div class="stickvalue" id="steerVal">0%</div></div>
 </div>
+<button id="cruiseBtn" class="full" style="margin-top:10px" onclick="toggleCruise()" disabled>Включить круиз</button>
+<div id="cruiseHint" class="controlhint">Круиз удерживает текущий газ; поворот остаётся ручным.</div>
 <div id="stickHint" class="controlhint">Выбери «Телефон Wi-Fi» в источнике команд, чтобы включить джойстики.</div>
 <div class="channelGrid" id="channelControls"></div>
 <div class="grid" style="margin-top:12px"><button id="powerBtn" class="good" onclick="togglePower()">Включить питание</button><button class="danger" onclick="stopAll()">АВАРИЙНЫЙ STOP</button></div>
@@ -197,11 +201,11 @@ details summary{cursor:pointer;font-weight:650} .dangerText{color:#fca5a5}
 </div></details></div>
 <div class="card"><h2>Диагностика</h2><div class="small" id="diag">Ожидание данных…</div><div id="channels" class="small" style="margin-top:8px"></div><div id="outputs" class="small" style="margin-top:8px"></div></div>
 <script>
-let cmd={throttle:0,steer:0,channels:[1500,1500,1500,1500,1500,1500]},source='rc',power=false,settingsLoaded=false,channelModes=[0,0,0,0,0,0];
+let cmd={throttle:0,steer:0,channels:[1500,1500,1500,1500,1500,1500]},source='rc',power=false,cruiseActive=false,settingsLoaded=false,channelModes=[0,0,0,0,0,0];
 function post(url,data={}){return fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}).then(r=>r.json())}
 function setStick(k,event){if(source!=='wifi')return;const pad=document.getElementById(k+'Stick'),rect=pad.getBoundingClientRect(),radius=Math.min(rect.width,rect.height)*0.39;let v=0,dx=0,dy=0;if(k==='throttle'){v=Math.max(-1,Math.min(1,(rect.top+rect.height/2-event.clientY)/radius));dy=-v*radius}else{v=Math.max(-1,Math.min(1,(event.clientX-(rect.left+rect.width/2))/radius));dx=v*radius}cmd[k]=v;const pct=Math.round(v*100);document.getElementById(k+'Val').textContent=(pct>0?'+':'')+pct+'%';document.getElementById(k+'Knob').style.transform='translate(calc(-50% + '+dx+'px),calc(-50% + '+dy+'px))';pad.setAttribute('aria-valuenow',String(pct))}
 function resetStick(k){cmd[k]=0;const knob=document.getElementById(k+'Knob');if(knob)knob.style.transform='translate(-50%,-50%)';const value=document.getElementById(k+'Val');if(value)value.textContent='0%';const pad=document.getElementById(k+'Stick');if(pad)pad.setAttribute('aria-valuenow','0')}
-function bindStick(k){const pad=document.getElementById(k+'Stick');let active=null;pad.addEventListener('pointerdown',e=>{if(source!=='wifi')return;e.preventDefault();active=e.pointerId;pad.setPointerCapture(active);setStick(k,e)});pad.addEventListener('pointermove',e=>{if(active===e.pointerId){e.preventDefault();setStick(k,e)}});const end=e=>{if(active===e.pointerId){active=null;resetStick(k)}};pad.addEventListener('pointerup',end);pad.addEventListener('pointercancel',end);pad.addEventListener('lostpointercapture',end)}
+function bindStick(k){const pad=document.getElementById(k+'Stick');let active=null;pad.addEventListener('pointerdown',e=>{if(source!=='wifi')return;e.preventDefault();if(k==='throttle'&&cruiseActive)disengageCruise();active=e.pointerId;pad.setPointerCapture(active);setStick(k,e)});pad.addEventListener('pointermove',e=>{if(active===e.pointerId){e.preventDefault();setStick(k,e)}});const end=e=>{if(active===e.pointerId){active=null;resetStick(k)}};pad.addEventListener('pointerup',end);pad.addEventListener('pointercancel',end);pad.addEventListener('lostpointercapture',end)}
 function setChannelPulse(i,pulse){cmd.channels[i]=Math.max(1000,Math.min(2000,Math.round(pulse)));const card=document.querySelector('[data-channel-index="'+i+'"]');if(!card)return;const value=card.querySelector('.dialValue');if(value)value.textContent=cmd.channels[i]+' мкс';card.querySelectorAll('[data-pulse]').forEach(b=>b.classList.toggle('active',Number(b.dataset.pulse)===cmd.channels[i]));const needle=card.querySelector('.dialNeedle');if(needle){const angle=-135+(cmd.channels[i]-1000)*270/1000;needle.style.transform='translate(-50%,-100%) rotate('+angle+'deg)'}}
 function setDialFromPointer(i,dial,e){const r=dial.getBoundingClientRect(),dx=e.clientX-(r.left+r.width/2),dy=e.clientY-(r.top+r.height/2);let angle=Math.atan2(dy,dx)*180/Math.PI+90;if(angle>180)angle-=360;if(angle< -180)angle+=360;angle=Math.max(-135,Math.min(135,angle));setChannelPulse(i,1000+(angle+135)*1000/270)}
 function renderChannelControls(){const root=document.getElementById('channelControls');root.innerHTML='';for(let i=0;i<6;i++){const ch=i+3,card=document.createElement('div');card.className='channelCard'+(source==='wifi'?'':' disabled');card.dataset.channelIndex=i;const head=document.createElement('div');head.className='channelHead';head.innerHTML='<span>CH'+ch+'</span><span class="small">'+(channelModes[i]===0?'3 позиции':'Вращение')+'</span>';card.append(head);if(channelModes[i]===0){const row=document.createElement('div');row.className='switch3';[['−',1000],['0',1500],['+',2000]].forEach(([label,pulse])=>{const b=document.createElement('button');b.textContent=label;b.dataset.pulse=pulse;b.onclick=()=>setChannelPulse(i,pulse);row.append(b)});card.append(row)}else{const row=document.createElement('div');row.className='dialrow';const dial=document.createElement('div');dial.className='dial';dial.innerHTML='<div class="dialNeedle"></div><div class="dialCap"></div>';let active=null;dial.addEventListener('pointerdown',e=>{if(source!=='wifi')return;e.preventDefault();active=e.pointerId;dial.setPointerCapture(active);setDialFromPointer(i,dial,e)});dial.addEventListener('pointermove',e=>{if(active===e.pointerId)setDialFromPointer(i,dial,e)});const end=e=>{if(active===e.pointerId)active=null};dial.addEventListener('pointerup',end);dial.addEventListener('pointercancel',end);const val=document.createElement('div');val.className='dialValue';val.textContent=cmd.channels[i]+' мкс';row.append(dial,val);card.append(row)}root.append(card);setChannelPulse(i,cmd.channels[i])}syncChannelEnabled()}
@@ -209,9 +213,12 @@ function renderChannelSettings(){const root=document.getElementById('channelMode
 function syncChannelEnabled(){document.querySelectorAll('.channelCard').forEach(x=>{x.classList.toggle('disabled',source!=='wifi');x.querySelectorAll('button').forEach(b=>b.disabled=source!=='wifi')})}
 function resetManualControls(){cmd.throttle=0;cmd.steer=0;cmd.channels=[1500,1500,1500,1500,1500,1500];resetStick('throttle');resetStick('steer');renderChannelControls()}
 function syncControlEnabled(){const enabled=source==='wifi';document.querySelectorAll('.stick').forEach(x=>x.classList.toggle('disabled',!enabled));syncChannelEnabled();document.getElementById('stickHint').textContent=enabled?'Каналы CH3–CH8 доступны ниже; отпускай органы управления для возврата в нейтраль.':'Выбери «Телефон Wi-Fi», чтобы управлять каналами с телефона.'}
-function setSource(v){resetManualControls();source=v;syncControlEnabled();post('/api/source',{source:v}).catch(()=>{})}
+function setCruiseUi(active,throttle=0){cruiseActive=!!active;const b=document.getElementById('cruiseBtn');if(!b)return;b.textContent=cruiseActive?'Круиз включён · '+Math.round(throttle)+'% · выключить':'Включить круиз';b.classList.toggle('good',cruiseActive);b.disabled=source!=='wifi'||(!power&&!cruiseActive);document.getElementById('cruiseHint').textContent=cruiseActive?'Скорость зафиксирована на '+Math.round(throttle)+'%. Поворот работает вручную; касание газа отключит круиз.':'Удерживай левый джойстик на нужном газе и нажми кнопку, не отпуская его.'}
+function toggleCruise(){if(cruiseActive){post('/api/cruise',{enabled:false}).then(r=>{if(!r.ok)alert(r.error||'Не удалось выключить круиз');update()}).catch(()=>alert('Нет связи с ESP32'));return;}if(Math.abs(cmd.throttle)<0.08){alert('Отклони левый джойстик на нужную скорость и нажми «Круиз», не отпуская джойстик.');return;}post('/api/cruise',{enabled:true,throttle:cmd.throttle}).then(r=>{if(!r.ok)alert(r.error||'Не удалось включить круиз');update()}).catch(()=>alert('Нет связи с ESP32'))}
+function disengageCruise(){if(!cruiseActive)return;setCruiseUi(false);post('/api/cruise',{enabled:false}).catch(()=>{})}
+function setSource(v){if(cruiseActive)disengageCruise();resetManualControls();source=v;setCruiseUi(false);syncControlEnabled();post('/api/source',{source:v}).catch(()=>{})}
 function togglePower(){post('/api/power',{enabled:!power}).then(update).catch(()=>alert('Нет ответа ESP32'))}
-function stopAll(){resetManualControls();post('/api/stop',{}).then(update)}
+function stopAll(){setCruiseUi(false);resetManualControls();post('/api/stop',{}).then(update)}
 function startRecord(){post('/api/record/start',{title:document.getElementById('routeName').value}).then(r=>{if(!r.ok)alert(r.error||'Не удалось начать запись');update();loadRecords()})}
 function stopRecord(){post('/api/record/stop',{}).then(()=>{update();loadRecords()})}
 function playFile(file){if(!confirm('Воспроизвести маршрут '+file+'? Убедись, что зона движения свободна.'))return;post('/api/play',{file}).then(r=>{if(!r.ok)alert(r.error||'Не удалось запустить');update()})}
@@ -220,8 +227,8 @@ function deleteFile(file){if(!confirm('Удалить '+file+'?'))return;post('/
 function saveSettings(){const invert=[...document.querySelectorAll('.invert')].map(x=>x.checked);post('/api/settings',{mix:document.getElementById('mix').value,deadzone:Number(document.getElementById('deadzone').value),sensitivity:Number(document.getElementById('sensitivity').value),invert,channelModes}).then(r=>{if(!r.ok)alert(r.error||'Ошибка сохранения')})}
 function renderRecords(items){const el=document.getElementById('records');el.innerHTML='';if(!items.length){el.innerHTML='<div class="small">Записей пока нет</div>';return}items.forEach(x=>{const row=document.createElement('div');row.className='recordrow';const info=document.createElement('div'),title=document.createElement('b'),meta=document.createElement('div');title.textContent=x.title;meta.className='small';meta.textContent=x.duration+' · '+x.frames+' кадров';info.append(title,meta);const actions=document.createElement('div'),play=document.createElement('button'),del=document.createElement('button');play.className='good';play.textContent='▶';play.onclick=()=>playFile(x.file);del.textContent='✕';del.onclick=()=>deleteFile(x.file);actions.append(play,del);row.append(info,actions);el.append(row)})}
 function loadRecords(){fetch('/api/records').then(r=>r.json()).then(j=>renderRecords(j.records||[])).catch(()=>{})}
-function update(){fetch('/api/status').then(r=>r.json()).then(s=>{power=s.power;if(source!==s.source){source=s.source;resetManualControls();syncControlEnabled()}document.getElementById('source').value=source;document.getElementById('power').textContent=power?'ВКЛ':'ВЫКЛ';document.getElementById('powerBtn').textContent=power?'Выключить питание':'Включить питание';document.getElementById('sbus').textContent=s.sbus?'OK':'Нет сигнала';document.getElementById('sbus').style.color=s.sbus?'#4ade80':'#fca5a5';document.getElementById('sourceLabel').textContent=source==='rc'?'Радиопульт':'Телефон';document.getElementById('mixBadge').textContent=s.mix==='esp'?'● MIX ESP32':'● MIX TX';document.getElementById('mixBadge').style.color=s.mix==='esp'?'#4ade80':'#93c5fd';const espMix=s.mix==='esp';document.getElementById('leftStickTitle').textContent=espMix?'ЛЕВЫЙ ДЖОЙСТИК · ГАЗ':'ЛЕВЫЙ ДЖОЙСТИК · ЛЕВАЯ ГУСЕНИЦА';document.getElementById('rightStickTitle').textContent=espMix?'ПРАВЫЙ ДЖОЙСТИК · ПОВОРОТ':'ПРАВЫЙ ДЖОЙСТИК · ПРАВАЯ ГУСЕНИЦА';document.getElementById('stickHint').textContent=source==='wifi'?(espMix?'MIX ESP: левый джойстик задаёт газ, правый — поворот.':'MIX TX: джойстики независимо управляют гусеницами.'):'Выбери «Телефон Wi-Fi», чтобы управлять каналами с телефона.';document.getElementById('runMode').textContent=s.playing?'ВОСПРОИЗВЕДЕНИЕ':s.recording?'ЗАПИСЬ':'Ручное управление';document.getElementById('recState').textContent=s.recording?'● Идёт запись':'Запись не ведётся';if(!settingsLoaded){channelModes=(s.channelModes||[0,0,0,0,0,0]).slice(0,6);while(channelModes.length<6)channelModes.push(0);document.getElementById('mix').value=s.mixSetting||s.mix;document.getElementById('deadzone').value=s.deadzone;document.getElementById('deadVal').textContent=s.deadzone+' мкс';document.getElementById('sensitivity').value=s.sensitivity;document.getElementById('sensVal').textContent=s.sensitivity+'%';document.querySelectorAll('.invert').forEach((x,i)=>x.checked=!!s.invert[i]);renderChannelSettings();renderChannelControls();settingsLoaded=true}document.getElementById('diag').textContent='Кадров SBUS: '+s.sbusFrames+' · failsafe: '+(s.sbusFailsafe?'ДА':'нет')+' · потеря кадра: '+(s.sbusFrameLost?'ДА':'нет')+' · PCA9685: '+(s.pca?'OK':'ОШИБКА')+' · LittleFS свободно: '+s.fsFree+' байт';document.getElementById('channels').textContent='SBUS raw CH1–CH8: '+s.channels.join(' / ');document.getElementById('outputs').textContent='PCA PWM1–PWM8: '+s.outputs.join(' / ')+' мкс · PWM16 питание: '+s.powerPwmUs+' мкс'}).catch(()=>{document.getElementById('wifiLamp').className='lamp warn'})}
-bindStick('throttle');bindStick('steer');syncControlEnabled();setInterval(()=>{if(source==='wifi')post('/api/manual',cmd).catch(()=>{})},100);document.addEventListener('visibilitychange',()=>{if(document.hidden&&source==='wifi'){resetManualControls();post('/api/manual',cmd).catch(()=>{})}});setInterval(update,500);loadRecords();update();
+function update(){fetch('/api/status').then(r=>r.json()).then(s=>{power=s.power;if(source!==s.source){source=s.source;resetManualControls();syncControlEnabled()}setCruiseUi(!!s.cruise,s.cruiseThrottle||0);document.getElementById('source').value=source;document.getElementById('power').textContent=power?'ВКЛ':'ВЫКЛ';document.getElementById('powerBtn').textContent=power?'Выключить питание':'Включить питание';document.getElementById('sbus').textContent=s.sbus?'OK':'Нет сигнала';document.getElementById('sbus').style.color=s.sbus?'#4ade80':'#fca5a5';document.getElementById('sourceLabel').textContent=source==='rc'?'Радиопульт':'Телефон';document.getElementById('mixBadge').textContent=s.mix==='esp'?'● MIX ESP32':'● MIX TX';document.getElementById('mixBadge').style.color=s.mix==='esp'?'#4ade80':'#93c5fd';const espMix=s.mix==='esp';document.getElementById('leftStickTitle').textContent=espMix?'ЛЕВЫЙ ДЖОЙСТИК · ГАЗ':'ЛЕВЫЙ ДЖОЙСТИК · ЛЕВАЯ ГУСЕНИЦА';document.getElementById('rightStickTitle').textContent=espMix?'ПРАВЫЙ ДЖОЙСТИК · ПОВОРОТ':'ПРАВЫЙ ДЖОЙСТИК · ПРАВАЯ ГУСЕНИЦА';document.getElementById('stickHint').textContent=source==='wifi'?(espMix?'MIX ESP: левый джойстик задаёт газ, правый — поворот.':'MIX TX: джойстики независимо управляют гусеницами.'):'Выбери «Телефон Wi-Fi», чтобы управлять каналами с телефона.';document.getElementById('runMode').textContent=s.playing?'ВОСПРОИЗВЕДЕНИЕ':s.recording?'ЗАПИСЬ':'Ручное управление';document.getElementById('recState').textContent=s.recording?'● Идёт запись':'Запись не ведётся';if(!settingsLoaded){channelModes=(s.channelModes||[0,0,0,0,0,0]).slice(0,6);while(channelModes.length<6)channelModes.push(0);document.getElementById('mix').value=s.mixSetting||s.mix;document.getElementById('deadzone').value=s.deadzone;document.getElementById('deadVal').textContent=s.deadzone+' мкс';document.getElementById('sensitivity').value=s.sensitivity;document.getElementById('sensVal').textContent=s.sensitivity+'%';document.querySelectorAll('.invert').forEach((x,i)=>x.checked=!!s.invert[i]);renderChannelSettings();renderChannelControls();settingsLoaded=true}document.getElementById('diag').textContent='Кадров SBUS: '+s.sbusFrames+' · failsafe: '+(s.sbusFailsafe?'ДА':'нет')+' · потеря кадра: '+(s.sbusFrameLost?'ДА':'нет')+' · PCA9685: '+(s.pca?'OK':'ОШИБКА')+' · LittleFS свободно: '+s.fsFree+' байт';document.getElementById('channels').textContent='SBUS raw CH1–CH8: '+s.channels.join(' / ');document.getElementById('outputs').textContent='PCA PWM1–PWM8: '+s.outputs.join(' / ')+' мкс · PWM16 питание: '+s.powerPwmUs+' мкс'}).catch(()=>{document.getElementById('wifiLamp').className='lamp warn'})}
+bindStick('throttle');bindStick('steer');syncControlEnabled();setInterval(()=>{if(source==='wifi')post('/api/manual',cmd).catch(()=>{})},100);document.addEventListener('visibilitychange',()=>{if(document.hidden&&source==='wifi'){disengageCruise();resetManualControls();post('/api/manual',cmd).catch(()=>{})}});setInterval(update,500);loadRecords();update();
 </script></body></html>
 )HTML";
 
@@ -260,6 +267,11 @@ void setNeutralOutputs() {
 }
 
 void setPowerEnabled(bool enabled) {
+  if (!enabled) {
+    // Any power-off command also cancels cruise, including repeated OFF calls.
+    wifiCruiseActive = false;
+    wifiCruiseThrottle = 0.0f;
+  }
   if (enabled == powerEnabled) return;
   if (!enabled) {
     powerEnabled = false;
@@ -445,7 +457,8 @@ bool playbackOperatorOverride() {
     }
     return false;
   }
-  if (fabsf(wifiThrottle) > 0.15f || fabsf(wifiSteering) > 0.15f) return true;
+  const float effectiveThrottle = wifiCruiseActive ? wifiCruiseThrottle : wifiThrottle;
+  if (fabsf(effectiveThrottle) > 0.15f || fabsf(wifiSteering) > 0.15f) return true;
   for (uint8_t i = 0; i < 6; ++i) {
     if (abs((int)wifiChannelPulse[i] - 1500) > 100) return true;
   }
@@ -459,7 +472,8 @@ bool inputsNeutral() {
     }
     return true;
   }
-  if (fabsf(wifiThrottle) >= 0.08f || fabsf(wifiSteering) >= 0.08f) return false;
+  const float effectiveThrottle = wifiCruiseActive ? wifiCruiseThrottle : wifiThrottle;
+  if (fabsf(effectiveThrottle) >= 0.08f || fabsf(wifiSteering) >= 0.08f) return false;
   for (uint8_t i = 0; i < 6; ++i) if (abs((int)wifiChannelPulse[i] - 1500) > 40) return false;
   return true;
 }
@@ -488,8 +502,9 @@ void calculateManualOutputs() {
     // Phone control is always mixed on the ESP32, regardless of the
     // transmitter MIX setting. The phone sends raw throttle + steering.
     float turn = wifiSteering * ((float)steeringSensitivity / 100.0f);
-    float left = constrain(wifiThrottle + turn, -1.0f, 1.0f);
-    float right = constrain(wifiThrottle - turn, -1.0f, 1.0f);
+    const float throttle = wifiCruiseActive ? wifiCruiseThrottle : wifiThrottle;
+    float left = constrain(throttle + turn, -1.0f, 1.0f);
+    float right = constrain(throttle - turn, -1.0f, 1.0f);
     outputPulse[0] = normalizedToPulse(0, left, true);
     outputPulse[1] = normalizedToPulse(1, right, true);
     for (uint8_t i = 0; i < 6; ++i) outputPulse[i + 2] = constrain(wifiChannelPulse[i], 1000, 2000);
@@ -665,6 +680,8 @@ void handleStatus() {
   doc["recording"] = recording;
   doc["playing"] = playing;
   doc["source"] = controlSource;
+  doc["cruise"] = wifiCruiseActive;
+  doc["cruiseThrottle"] = (int)lroundf(wifiCruiseThrottle * 100.0f);
   doc["mixSetting"] = mixModeIsEsp() ? "esp" : "tx"; // saved RC transmitter mix preference
   doc["mix"] = (controlSource == "wifi" || mixModeIsEsp()) ? "esp" : "tx"; // effective mix for active source
   doc["deadzone"] = deadzoneUs;
@@ -735,6 +752,28 @@ void handleManual() {
   }
   wifiCommandSeen = true;
   lastWifiCommandMs = millis();
+  sendResult(true);
+}
+
+void handleCruise() {
+  JsonDocument doc;
+  if (!parseBody(doc)) return sendResult(false, "Некорректный JSON");
+  const bool enabled = doc["enabled"] | false;
+  if (!enabled) {
+    wifiCruiseActive = false;
+    wifiCruiseThrottle = 0.0f;
+    sendResult(true);
+    return;
+  }
+  if (controlSource != "wifi") return sendResult(false, "Круиз доступен только при управлении с телефона");
+  if (!powerEnabled) return sendResult(false, "Сначала включи питание двигателей");
+  if (!controlFresh()) return sendResult(false, "Нет актуальной связи с телефоном");
+  const float throttle = constrain(doc["throttle"] | 0.0f, -1.0f, 1.0f);
+  if (fabsf(throttle) < 0.08f) return sendResult(false, "Задай газ левым джойстиком и включи круиз, не отпуская его");
+  wifiCruiseThrottle = throttle;
+  wifiCruiseActive = true;
+  lastWifiCommandMs = millis();
+  wifiCommandSeen = true;
   sendResult(true);
 }
 
@@ -827,6 +866,7 @@ void setupWeb() {
   server.on("/api/status", HTTP_GET, handleStatus);
   server.on("/api/records", HTTP_GET, handleRecords);
   server.on("/api/manual", HTTP_POST, handleManual);
+  server.on("/api/cruise", HTTP_POST, handleCruise);
   server.on("/api/source", HTTP_POST, handleSource);
   server.on("/api/power", HTTP_POST, handlePower);
   server.on("/api/stop", HTTP_POST, handleStop);
