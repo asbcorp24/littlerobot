@@ -9,7 +9,7 @@
 
 // LittleRobot: ESP32-WROOM-32 + Microzone MC8RE-V2 SBUS + TXS0108E + PCA9685.
 // SBUS is connected directly to GPIO16; ESP32 UART2 performs hardware RX inversion.
-// TXS0108E: A/LV=3.3V (ESP32), B/HV=5V (PCA9685 and STEP/DIR inputs).
+// TXS0108E: A/LV=3.3V (ESP32), B/HV=5V (PCA9685 I2C).
 // SBUS CH1-CH8 map one-to-one to PCA9685 PWM1-PWM8 (zero-based channels 0-7).
 
 static constexpr int SBUS_RX_PIN = 16;
@@ -39,8 +39,6 @@ static constexpr uint32_t CONTROL_TICK_MS = 20;
 static constexpr uint32_t RECORD_INTERVAL_MS = 250; // 4 recorded frames per second
 static constexpr uint16_t RECORD_SWITCH_LOW_US = 1475;
 static constexpr uint16_t RECORD_SWITCH_HIGH_US = 1525;
-static constexpr uint32_t STEPPER_MIN_HZ = 80;
-static constexpr uint32_t STEPPER_MAX_HZ = 1500;
 static constexpr size_t MAX_ROUTE_BYTES = 512 * 1024;
 
 static const char *AP_SSID = "LittleRobot";
@@ -150,12 +148,29 @@ input[type=range]{width:100%;padding:0;accent-color:#60a5fa}.axis{margin:13px 0}
 .statusgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.statusgrid div{background:#111c2a;border-radius:9px;padding:9px}
 @media(max-width:380px){body{padding:8px}.card{padding:11px}.sticks{gap:5px}.stick{min-width:116px;min-height:116px}.sticktitle{font-size:13px}}
 .recordrow{display:flex;align-items:center;justify-content:space-between;gap:8px;border-top:1px solid var(--line);padding:10px 0}
-.recordrow:first-child{border-top:0}.recordrow button{padding:7px 9px}.tabs{display:flex;gap:8px;flex-wrap:wrap}.tabs button{flex:1}
+.recordrow:first-child{border-top:0}.recordrow button{padding:7px 9px}.tabs{display:flex;gap:8px;flex-wrap:wrap}
+.channelGrid{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:10px}
+.channelCard{background:#111c2a;border:1px solid var(--line);border-radius:10px;padding:10px;min-width:0}
+.channelHead{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;font-weight:700}
+.switch3{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}
+.switch3 button{padding:8px 4px;font-size:13px}
+.switch3 button.active{background:var(--blue);border-color:#60a5fa}
+.dialrow{display:flex;align-items:center;gap:10px}
+.dial{width:76px;height:76px;flex:0 0 76px;position:relative;border-radius:50%;border:2px solid #52657d;background:radial-gradient(circle,#31445b 0,#172536 70%,#111c2a 100%);touch-action:none;user-select:none}
+.dial:before{content:"";position:absolute;inset:7px;border:1px dashed #64748b;border-radius:50%}
+.dialNeedle{position:absolute;left:50%;top:50%;width:3px;height:28px;background:#60a5fa;border-radius:3px;transform-origin:50% 100%;transform:translate(-50%,-100%) rotate(0deg);pointer-events:none}
+.dialCap{position:absolute;left:50%;top:50%;width:13px;height:13px;border-radius:50%;background:#bfdbfe;transform:translate(-50%,-50%);pointer-events:none}
+.dialValue{font-variant-numeric:tabular-nums;font-size:14px;font-weight:700}
+.channelCard.disabled{opacity:.4}
+.channelModeSettings{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}
+.channelModeRow{display:flex;align-items:center;justify-content:space-between;gap:6px;background:#111c2a;padding:8px;border-radius:8px}
+.channelModeRow select{padding:6px;font-size:12px;max-width:130px}
+@media(max-width:380px){.channelGrid{grid-template-columns:1fr}.channelModeSettings{grid-template-columns:1fr}}.tabs button{flex:1}
 details summary{cursor:pointer;font-weight:650} .dangerText{color:#fca5a5}
 </style></head><body>
 <div class="top"><div><h1>LittleRobot</h1><div class="small">SBUS · PCA9685 · Wi-Fi</div></div><span class="pill"><i id="wifiLamp" class="lamp on"></i>Wi-Fi</span></div>
 <div class="card"><div class="row"><b>Состояние</b><span id="mixBadge" class="pill">MIX TX</span></div>
-<div class="statusgrid" style="margin-top:10px"><div><span class="small">SBUS</span><br><b id="sbus">Нет сигнала</b></div><div><span class="small">Питание модулей</span><br><b id="power">ВЫКЛ</b></div><div><span class="small">Источник</span><br><b id="sourceLabel">Радиопульт</b></div><div><span class="small">Режим</span><br><b id="runMode">Ручное управление</b></div><div><span class="small">Актуатор</span><br><b id="actuatorState">ГОТОВ</b></div></div></div>
+<div class="statusgrid" style="margin-top:10px"><div><span class="small">SBUS</span><br><b id="sbus">Нет сигнала</b></div><div><span class="small">Питание модулей</span><br><b id="power">ВЫКЛ</b></div><div><span class="small">Источник</span><br><b id="sourceLabel">Радиопульт</b></div><div><span class="small">Режим</span><br><b id="runMode">Ручное управление</b></div></div></div>
 <div class="card"><h2>Управление</h2>
 <div class="row"><label for="source">Источник команд</label><select id="source" onchange="setSource(this.value)"><option value="rc">Радиопульт SBUS</option><option value="wifi">Телефон Wi-Fi</option></select></div>
 <div class="sticks">
@@ -163,10 +178,7 @@ details summary{cursor:pointer;font-weight:650} .dangerText{color:#fca5a5}
  <div class="stickbox"><div class="sticktitle" id="rightStickTitle">ПРАВЫЙ ДЖОЙСТИК · ПОВОРОТ</div><div id="steerStick" class="stick disabled" data-axis="steer" role="slider" aria-label="Поворот" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0"><div id="steerKnob" class="knob"></div></div><div class="stickvalue" id="steerVal">0%</div></div>
 </div>
 <div id="stickHint" class="controlhint">Выбери «Телефон Wi-Fi» в источнике команд, чтобы включить джойстики.</div>
-<div class="axis"><label><span>Шаговый двигатель</span><b id="stepperVal">0%</b></label><input id="stepper" type="range" min="-100" max="100" value="0" oninput="setAxis('stepper',this.value)"></div>
-<div class="holdrow"><button class="hold" data-hold="brush" data-value="-1">Щётка ◀</button><button class="hold" data-hold="brush" data-value="1">Щётка ▶</button></div>
-<div class="holdrow" style="margin-top:9px"><button class="hold" data-hold="actuator" data-value="-1">Актуатор ▼</button><button class="hold" data-hold="actuator" data-value="1">Актуатор ▲</button></div>
-<div class="small" style="margin-top:8px">Удерживай кнопку для движения. Актуатор ограничен 10 секундами.</div>
+<div class="channelGrid" id="channelControls"></div>
 <div class="grid" style="margin-top:12px"><button id="powerBtn" class="good" onclick="togglePower()">Включить питание</button><button class="danger" onclick="stopAll()">АВАРИЙНЫЙ STOP</button></div>
 </div>
 <div class="card"><h2>Запись и воспроизведение</h2><div class="row"><input id="routeName" placeholder="Название маршрута" style="flex:1;min-width:0"><button class="danger" onclick="startRecord()">● REC</button></div>
@@ -178,7 +190,9 @@ details summary{cursor:pointer;font-weight:650} .dangerText{color:#fca5a5}
 <div class="axis"><label><span>Нейтральная зона ходовых</span><b id="deadVal">50 мкс</b></label><input id="deadzone" type="range" min="0" max="150" step="5" value="50" oninput="deadVal.textContent=this.value+' мкс'" onchange="saveSettings()"></div>
 <div class="axis"><label><span>Чувствительность руля</span><b id="sensVal">100%</b></label><input id="sensitivity" type="range" min="25" max="200" step="5" value="100" oninput="sensVal.textContent=this.value+'%'" onchange="saveSettings()"></div>
 <div class="small">SBUS: CH1 — левая гусеница; CH2 — правая; CH3/CH4 игнорируются; CH5 — актуатор; CH6 ниже 1475 мкс — запись, выше 1525 мкс — воспроизведение, центр — остановка/разрешение переключателя; CH7 — щётка; CH8 — шаговый двигатель. Для CH6 сначала верни переключатель в центр. MIX ESP/TX влияет только на управление с Wi-Fi.</div>
-<div id="invertList" style="margin-top:10px"><label><input class="invert" type="checkbox"> Инверсия левой гусеницы</label><br><label><input class="invert" type="checkbox"> Инверсия правой гусеницы</label><br><label><input class="invert" type="checkbox"> Инверсия актуатора</label><br><label><input class="invert" type="checkbox"> Инверсия щётки</label></div><button class="full primary" style="margin-top:10px" onclick="saveSettings()">Сохранить настройки</button>
+<div id="invertList" style="margin-top:10px"><label><input class="invert" type="checkbox"> Инверсия левой гусеницы</label><br><label><input class="invert" type="checkbox"> Инверсия правой гусеницы</label></div>
+<div id="channelModeSettings" class="channelModeSettings"></div>
+<button class="full primary" style="margin-top:10px" onclick="saveSettings()">Сохранить настройки</button>
 </div></details></div>
 <div class="card"><h2>Диагностика</h2><div class="small" id="diag">Ожидание данных…</div><div id="channels" class="small" style="margin-top:8px"></div><div id="outputs" class="small" style="margin-top:8px"></div></div>
 <script>
@@ -262,60 +276,6 @@ void writeAllOutputs() {
 }
 
 float applyDeadzone(float value);
-
-void stopStepper() {
-  if (stepperReady) {
-    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 0);
-    ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
-  }
-  stepperRunning = false;
-  stepperCommand = 0;
-}
-
-bool setupStepper() {
-  pinMode(STEPPER_DIR_PIN, OUTPUT);
-  digitalWrite(STEPPER_DIR_PIN, STEPPER_DIR_INVERT ? HIGH : LOW);
-  ledc_timer_config_t timerConfig{};
-  timerConfig.speed_mode = LEDC_LOW_SPEED_MODE;
-  timerConfig.duty_resolution = LEDC_TIMER_10_BIT;
-  timerConfig.timer_num = LEDC_TIMER_0;
-  timerConfig.freq_hz = STEPPER_MIN_HZ;
-  timerConfig.clk_cfg = LEDC_AUTO_CLK;
-  if (ledc_timer_config(&timerConfig) != ESP_OK) return false;
-  ledc_channel_config_t channelConfig{};
-  channelConfig.gpio_num = STEPPER_STEP_PIN;
-  channelConfig.speed_mode = LEDC_LOW_SPEED_MODE;
-  channelConfig.channel = LEDC_CHANNEL_0;
-  channelConfig.intr_type = LEDC_INTR_DISABLE;
-  channelConfig.timer_sel = LEDC_TIMER_0;
-  channelConfig.duty = 0;
-  channelConfig.hpoint = 0;
-  if (ledc_channel_config(&channelConfig) != ESP_OK) return false;
-  stepperReady = true;
-  stepperRunning = false;
-  return true;
-}
-
-void updateStepper(float command) {
-  if (!stepperReady) { stepperCommand = 0; return; }
-  float shaped = applyDeadzone(command);
-  if (fabsf(shaped) < 0.001f) { stopStepper(); return; }
-  bool forward = shaped > 0.0f;
-  if (STEPPER_DIR_INVERT) forward = !forward;
-  if (!stepperDirInitialized || forward != stepperDirForward) {
-    stopStepper();
-    digitalWrite(STEPPER_DIR_PIN, forward ? HIGH : LOW);
-    delayMicroseconds(5);
-    stepperDirForward = forward;
-    stepperDirInitialized = true;
-  }
-  uint32_t rate = STEPPER_MIN_HZ + (uint32_t)lroundf(fabsf(shaped) * (STEPPER_MAX_HZ - STEPPER_MIN_HZ));
-  if (ledc_set_freq(LEDC_LOW_SPEED_MODE, LEDC_TIMER_0, rate) == 0) { stopStepper(); return; }
-  ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 512);
-  ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
-  stepperRunning = true;
-  stepperCommand = (int16_t)constrain(lroundf(command * 1000.0f), -1000L, 1000L);
-}
 
 void setNeutralOutputs() {
   for (uint8_t i = 0; i < PWM_OUTPUT_COUNT; ++i) {
@@ -666,7 +626,7 @@ bool readNextPlaybackFrame() {
 
 bool startPlayback(const String &fileName) {
   if (!fsReady || !powerEnabled || playing || recording || !controlFresh()) return false;
-  if (!inputsNeutral() || actuatorLocked) return false;
+  if (!inputsNeutral()) return false;
   String path = cleanRouteFile(fileName);
   if (!path.length() || !LittleFS.exists(path)) return false;
 
