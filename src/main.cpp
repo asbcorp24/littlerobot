@@ -9,7 +9,7 @@
 #include <driver/ledc.h>
 
 // LittleRobot: ESP32-WROOM-32 + Microzone MC8RE-V2 SBUS + TXS0108E + PCA9685.
-// SBUS is hardware-inverted by an external NPN stage before GPIO16.
+// SBUS is connected directly to GPIO16; ESP32 UART2 performs hardware RX inversion.
 // TXS0108E: A/LV=3.3V (ESP32), B/HV=5V (PCA9685 and STEP/DIR inputs).
 // PCA outputs: 0 left track, 1 right track, 2 actuator, 3 brush.
 
@@ -23,9 +23,10 @@ static constexpr int STEPPER_STEP_PIN = 25; // TXS0108E A3/LV3 -> B3/HV3 -> driv
 static constexpr int STEPPER_DIR_PIN = 26;  // TXS0108E A4/LV4 -> B4/HV4 -> driver DIR
 static constexpr bool STEPPER_DIR_INVERT = false;
 
-// MC8RE-V2 requires hardware SBUS inversion (NPN stage). The signal at GPIO16
-// is therefore normal UART polarity; do not apply a second software inversion.
-static constexpr bool SBUS_INVERTED = false;
+// MC8RE-V2 SBUS is inverted. Use the ESP32 UART peripheral's hardware RX
+// inversion (Arduino HardwareSerial begin() invert argument); no external NPN
+// transistor is fitted. Keep this enabled only for direct SBUS -> GPIO16 wiring.
+static constexpr bool SBUS_INVERTED = true;
 static constexpr bool MIX_SWITCH_ENABLED = false;
 static constexpr bool POWER_RELAY_ACTIVE_LOW = true;
 static constexpr uint8_t PCA_ADDRESS = 0x40;
@@ -1006,7 +1007,7 @@ void setup() {
   Serial.println();
   Serial.println("LittleRobot started");
   Serial.printf("AP: %s | IP: %s\n", AP_SSID, WiFi.softAPIP().toString().c_str());
-  Serial.printf("PCA9685: %s (5V push-pull) | LittleFS: %s | SBUS UART invert: %s (external NPN stage required) | STEP/DIR: %s\n",
+  Serial.printf("PCA9685: %s (5V push-pull) | LittleFS: %s | SBUS UART hardware RX invert: %s (direct GPIO16) | STEP/DIR: %s\n",
                 pcaReady ? "OK" : "NOT FOUND",
                 fsReady ? "OK" : "NOT MOUNTED",
                 SBUS_INVERTED ? "yes" : "no",
