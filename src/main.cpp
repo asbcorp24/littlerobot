@@ -116,12 +116,15 @@ File recordFile;
 File playbackFile;
 RouteHeader routeHeader{};
 RouteFrame playbackFrame{};
+RouteFrame playbackCurrentFrame{};
 uint16_t playbackRouteVersion = 0;
 bool playbackHasFrame = false;
+bool playbackCurrentValid = false;
 uint32_t recordStartMs = 0;
 uint32_t lastRecordFrameMs = 0;
 uint32_t lastRecordFlushMs = 0;
 uint32_t playbackStartMs = 0;
+uint32_t lastPlaybackOutputMs = 0;
 uint32_t recordFrameCount = 0;
 String currentRecordName;
 
@@ -642,6 +645,8 @@ bool startPlayback(const String &fileName) {
   }
   currentRecordName = path.substring(1);
   playbackStartMs = millis();
+  lastPlaybackOutputMs = playbackStartMs - CONTROL_TICK_MS;
+  playbackCurrentValid = false;
   playing = true;
   return true;
 }
@@ -650,18 +655,30 @@ void stopPlayback(bool neutralize = true) {
   if (playbackFile) playbackFile.close();
   playing = false;
   playbackHasFrame = false;
+  playbackCurrentValid = false;
   if (neutralize) setNeutralOutputs();
 }
 
 void playbackTick() {
-  if (!playing || !playbackHasFrame) return;
-  uint32_t elapsed = millis() - playbackStartMs;
-  if (elapsed < playbackFrame.tMs) return;
+  if (!playing) return;
+  const uint32_t now = millis();
+  const uint32_t elapsed = now - playbackStartMs;
+
+  // Advance the recorded route on its own timeline (normally 4 frames/sec).
+  // Keep the current frame between route samples so steering can be refreshed
+  // independently at the 50 Hz control rate.
+  while (playbackHasFrame && elapsed >= playbackFrame.tMs) {
+    playbackCurrentFrame = playbackFrame;
+    playbackCurrentValid = true;
+    readNextPlaybackFrame();
+  }
+  if (!playbackCurrentValid || now - lastPlaybackOutputMs < CONTROL_TICK_MS) return;
+  lastPlaybackOutputMs = now;
 
   // Keep the recorded route as the base movement. Decode its left/right
   // track commands, then add the operator's live steering correction.
-  const float routeLeft = pulseToNormalized(0, playbackFrame.pulse[0]);
-  const float routeRight = pulseToNormalized(1, playbackFrame.pulse[1]);
+  const float routeLeft = pulseToNormalized(0, playbackCurrentFrame.pulse[0]);
+  const float routeRight = pulseToNormalized(1, playbackCurrentFrame.pulse[1]);
   const float routeThrottle = (routeLeft + routeRight) * 0.5f;
   const float routeTurn = (routeLeft - routeRight) * 0.5f;
   const float turn = routeTurn + livePlaybackSteering();
@@ -669,11 +686,11 @@ void playbackTick() {
   outputPulse[0] = normalizedToPulse(0, constrain(routeThrottle + turn, -1.0f, 1.0f), false);
   outputPulse[1] = normalizedToPulse(1, constrain(routeThrottle - turn, -1.0f, 1.0f), false);
   for (uint8_t i = 2; i < PWM_OUTPUT_COUNT; ++i) {
-    outputPulse[i] = clampPulse(playbackFrame.pulse[i]);
+    outputPulse[i] = clampPulse(playbackCurrentFrame.pulse[i]);
   }
   writeAllOutputs();
 
-  if (!readNextPlaybackFrame()) {
+  if (!playbackHasFrame) {
     stopPlayback(true);
     setPowerEnabled(false);
     return;
