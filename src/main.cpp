@@ -216,7 +216,7 @@ function renderChannelSettings(){const root=document.getElementById('channelMode
 function syncChannelEnabled(){document.querySelectorAll('.channelCard').forEach(x=>{x.classList.toggle('disabled',source!=='wifi');x.querySelectorAll('button').forEach(b=>b.disabled=source!=='wifi')})}
 function resetManualControls(){cmd.throttle=0;cmd.steer=0;cruiseThrottleCandidate=0;cmd.channels=[1500,1500,1500,1500,1500,1500];resetStick('throttle');resetStick('steer');renderChannelControls()}
 function syncControlEnabled(){const enabled=source==='wifi';document.querySelectorAll('.stick').forEach(x=>x.classList.toggle('disabled',!enabled));syncChannelEnabled();document.getElementById('stickHint').textContent=enabled?'Каналы CH3–CH8 доступны ниже; отпускай органы управления для возврата в нейтраль.':'Выбери «Телефон Wi-Fi», чтобы управлять каналами с телефона.'}
-function setCruiseUi(active,throttle=0){cruiseActive=!!active;const b=document.getElementById('cruiseBtn');if(!b)return;if(cruiseActive){b.textContent='Круиз включён · '+Math.round(throttle)+'% · выключить'}else if(Math.abs(cruiseThrottleCandidate)>=0.08){b.textContent='Включить круиз · '+Math.round(cruiseThrottleCandidate*100)+'%'}else{b.textContent='Включить круиз'}b.classList.toggle('good',cruiseActive);b.disabled=source!=='wifi'||(!power&&!cruiseActive)||(!cruiseActive&&Math.abs(cruiseThrottleCandidate)<0.08);document.getElementById('cruiseHint').textContent=cruiseActive?'Скорость зафиксирована на '+Math.round(throttle)+'%. Поворот работает вручную; касание газа отключит круиз.':'Отклони и отпусти левый джойстик на нужную скорость. Затем нажми «Включить круиз».'}
+function setCruiseUi(active,throttle=0){cruiseActive=!!active;const b=document.getElementById('cruiseBtn');if(!b)return;if(cruiseActive){b.textContent='Круиз включён · '+Math.round(throttle)+'% · выключить'}else if(Math.abs(cruiseThrottleCandidate)>=0.08){b.textContent='Включить круиз · '+Math.round(cruiseThrottleCandidate*100)+'%'}else{b.textContent='Включить круиз'}b.classList.toggle('good',cruiseActive);b.disabled=!power||source!=='wifi'||(!cruiseActive&&Math.abs(cruiseThrottleCandidate)<0.08);document.getElementById('cruiseHint').textContent=!power?'Включи питание двигателей, чтобы использовать круиз.':cruiseActive?'Скорость зафиксирована на '+Math.round(throttle)+'%. Поворот работает вручную; касание газа отключит круиз.':'Отклони и отпусти левый джойстик на нужную скорость. Затем нажми «Включить круиз».'}
 function toggleCruise(){if(cruiseActive){post('/api/cruise',{enabled:false}).then(r=>{if(!r.ok)alert(r.error||'Не удалось выключить круиз');update()}).catch(()=>alert('Нет связи с ESP32'));return;}if(Math.abs(cruiseThrottleCandidate)<0.08){alert('Сначала отклони левый джойстик на нужную скорость, отпусти его и нажми кнопку круиза.');return;}post('/api/cruise',{enabled:true,throttle:cruiseThrottleCandidate}).then(r=>{if(!r.ok)alert(r.error||'Не удалось включить круиз');else cruiseThrottleCandidate=0;update()}).catch(()=>alert('Нет связи с ESP32'))}
 function disengageCruise(){if(!cruiseActive)return;setCruiseUi(false);post('/api/cruise',{enabled:false}).catch(()=>{})}
 function setSource(v){if(cruiseActive)disengageCruise();resetManualControls();source=v;setCruiseUi(false);syncControlEnabled();post('/api/source',{source:v}).catch(()=>{})}
@@ -480,15 +480,25 @@ float livePlaybackSteering() {
   return applyDeadzone(raw) * ((float)steeringSensitivity / 100.0f);
 }
 
-bool inputsNeutral() {
+bool driveInputsNeutral() {
+  // Power may be toggled from the phone in either source mode. Only require
+  // the two traction controls to be centered; auxiliary CH3-CH8 controls
+  // must not prevent enabling motor power.
   if (controlSource == "rc") {
-    for (uint8_t ch = 0; ch < 8; ++ch) {
+    return fabsf(sbusNormalized(0)) < 0.08f && fabsf(sbusNormalized(1)) < 0.08f;
+  }
+  const float effectiveThrottle = wifiCruiseActive ? wifiCruiseThrottle : wifiThrottle;
+  return fabsf(effectiveThrottle) < 0.08f && fabsf(wifiSteering) < 0.08f;
+}
+
+bool inputsNeutral() {
+  if (!driveInputsNeutral()) return false;
+  if (controlSource == "rc") {
+    for (uint8_t ch = 2; ch < 8; ++ch) {
       if (fabsf(sbusNormalized(ch)) > 0.08f) return false;
     }
     return true;
   }
-  const float effectiveThrottle = wifiCruiseActive ? wifiCruiseThrottle : wifiThrottle;
-  if (fabsf(effectiveThrottle) >= 0.08f || fabsf(wifiSteering) >= 0.08f) return false;
   for (uint8_t i = 0; i < 6; ++i) if (abs((int)wifiChannelPulse[i] - 1500) > 40) return false;
   return true;
 }
@@ -860,8 +870,11 @@ void handlePower() {
   bool enabled = doc["enabled"] | false;
   if (enabled) {
     if (!pcaReady) return sendResult(false, "PCA9685 не обнаружен");
-    if (!controlFresh()) return sendResult(false, "Нет актуального сигнала управления");
-    if (!inputsNeutral()) return sendResult(false, "Перед включением переведи все органы управления в нейтраль");
+    // The phone power button is independent of the selected source. Validate
+    // the active drive source (RC or Wi-Fi), but ignore auxiliary channels.
+    if (!controlFresh()) return sendResult(false, controlSource == "rc" ? "Нет актуального сигнала SBUS" : "Нет связи с телефоном");
+    if (!driveInputsNeutral()) return sendResult(false, "Перед включением поставь левую и правую гусеницы в нейтраль");
+    if (recording || playing) return sendResult(false, "Сначала останови запись или воспроизведение");
   }
   if (!enabled) {
     if (recording) stopRecording();
