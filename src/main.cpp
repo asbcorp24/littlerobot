@@ -1081,24 +1081,25 @@ void loop() {
   uint32_t now = millis();
 
   if (playing) {
-    // Any movement of the live steering control is an overlay, not a request
-    // to abort the route. Only loss of the selected control link is a failsafe.
+    // On Wi-Fi loss, stop playback and neutralize drive PWM, but leave PWM16
+    // enabled. On RC signal loss, retain the full power-off failsafe.
     if (!controlFresh()) {
       stopPlayback();
       wifiCruiseActive = false;
       wifiCruiseThrottle = 0.0f;
-      setPowerEnabled(false);
+      if (controlSource == "rc") setPowerEnabled(false);
     } else {
       playbackTick();
     }
   } else {
-    // PWM1-PWM8 always follow the selected control source, independently
-    // of the motor power relay on PWM16. On signal loss, fail safe to neutral.
+    // PWM1-PWM8 go neutral on loss of the selected control link.
+    // A Wi-Fi loss must NOT switch off PWM16: motor power remains enabled.
+    // RC/SBUS loss retains the existing full power-off failsafe.
     if (!controlFresh()) {
       if (recording) stopRecording();
       wifiCruiseActive = false;
       wifiCruiseThrottle = 0.0f;
-      if (powerEnabled) setPowerEnabled(false);
+      if (controlSource == "rc" && powerEnabled) setPowerEnabled(false);
       if (now - lastControlTickMs >= CONTROL_TICK_MS) {
         lastControlTickMs = now;
         setNeutralOutputs();
