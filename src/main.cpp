@@ -865,7 +865,7 @@ void handleWifiConfig() {
   WiFi.begin(routerSsid.c_str(), routerPassword.c_str());
   lastStaReconnectMs = millis();
 
-  Serial.printf("Connecting STA to router SSID: %s; AP remains at %s\\n",
+  Serial.printf("Connecting STA to router SSID: %s; AP remains at %s\n",
                 routerSsid.c_str(), WiFi.softAPIP().toString().c_str());
   sendResult(true);
 }
@@ -1159,8 +1159,7 @@ void setup() {
   lastControlTickMs = millis();
   Serial.println();
   Serial.println("LittleRobot started");
-  Serial.printf("AP: %s | IP: %s\\n", AP_SSID, WiFi.softAPIP().toString().c_str());
-  Serial.printf("STA router: %s | status: %d | IP: %s\\n",
+  Serial.printf("STA router: %s | status: %d | IP: %s\n",
                 routerSsid.length() ? routerSsid.c_str() : "(not configured)",
                 (int)WiFi.status(),
                 WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "waiting");
@@ -1190,10 +1189,10 @@ void loop() {
   if (staStatus != lastLoggedStaStatus) {
     lastLoggedStaStatus = staStatus;
     if (staStatus == WL_CONNECTED) {
-      Serial.printf("STA connected: SSID=%s IP=%s\\n",
+      Serial.printf("STA connected: SSID=%s IP=%s\n",
                     routerSsid.c_str(), WiFi.localIP().toString().c_str());
     } else if (routerSsid.length()) {
-      Serial.printf("STA router connection status: %d; AP still available at %s\\n",
+      Serial.printf("STA router connection status: %d; AP still available at %s\n",
                     (int)staStatus, WiFi.softAPIP().toString().c_str());
     }
   }
