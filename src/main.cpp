@@ -2,6 +2,7 @@
 #include <Wire.h>
 #include <WiFi.h>
 #include <WebServer.h>
+#include <WebSocketsServer.h>
 #include <LittleFS.h>
 #include <Preferences.h>
 #include <ArduinoJson.h>
@@ -34,7 +35,7 @@ static constexpr uint16_t PWM_FREQUENCY_HZ = 50;
 static constexpr uint8_t PCA_CHANNEL_COUNT = 16;
 static constexpr uint16_t PCA_SPARE_NEUTRAL_US = 1500;
 static constexpr uint32_t SBUS_TIMEOUT_MS = 100;
-static constexpr uint32_t WIFI_COMMAND_TIMEOUT_MS = 600;
+static constexpr uint32_t WIFI_COMMAND_TIMEOUT_MS = 300; // WebSocket heartbeat at 50 Hz; stop promptly on link loss
 static constexpr uint32_t CONTROL_TICK_MS = 20;
 static constexpr uint32_t RECORD_INTERVAL_MS = 250; // 4 recorded frames per second
 static constexpr size_t MAX_ROUTE_BYTES = 512 * 1024;
@@ -43,6 +44,7 @@ static const char *AP_SSID = "LittleRobot";
 static const char *AP_PASSWORD = "Robot-Change-Me";
 
 WebServer server(80);
+WebSocketsServer controlWs(81);
 HardwareSerial SBusSerial(2);
 Adafruit_PWMServoDriver pca(PCA_ADDRESS);
 Preferences prefs;
@@ -84,6 +86,8 @@ uint32_t wifiCommandCount = 0;
 uint16_t outputPulse[PWM_OUTPUT_COUNT] = {1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500};
 uint32_t lastControlTickMs = 0;
 uint32_t lastStatusLogMs = 0;
+uint32_t lastWsStatusMs = 0;
+static constexpr uint32_t WS_STATUS_INTERVAL_MS = 100; // 10 Hz live telemetry
 
 
 #pragma pack(push, 1)
@@ -733,8 +737,7 @@ void handleRoot() {
   server.send_P(200, "text/html; charset=utf-8", INDEX_HTML);
 }
 
-void handleStatus() {
-  JsonDocument doc;
+void fillStatus(JsonDocument &doc) {
   doc["sbus"] = sbusValid && (millis() - lastSbusFrameMs <= SBUS_TIMEOUT_MS);
   doc["sbusFailsafe"] = sbusFailsafe;
   doc["sbusFrameLost"] = sbusFrameLost;
@@ -751,17 +754,37 @@ void handleStatus() {
   doc["source"] = controlSource;
   doc["cruise"] = wifiCruiseActive;
   doc["cruiseThrottle"] = (int)lroundf(wifiCruiseThrottle * 100.0f);
-  doc["mixSetting"] = mixModeIsEsp() ? "esp" : "tx"; // saved RC transmitter mix preference
-  doc["mix"] = (controlSource == "wifi" || mixModeIsEsp()) ? "esp" : "tx"; // effective mix for active source
+  doc["mixSetting"] = mixModeIsEsp() ? "esp" : "tx";
+  doc["mix"] = (controlSource == "wifi" || mixModeIsEsp()) ? "esp" : "tx";
   doc["deadzone"] = deadzoneUs;
   doc["sensitivity"] = steeringSensitivity;
+  doc["wifiThrottle"] = wifiThrottle;
+  doc["wifiSteering"] = wifiSteering;
+  doc["wifiCommandCount"] = wifiCommandCount;
+  doc["wifiCommandAgeMs"] = wifiCommandSeen ? millis() - lastWifiCommandMs : 0;
+  doc["wsConnected"] = controlWs.connectedClients() > 0;
   JsonArray inv = doc["invert"].to<JsonArray>();
   for (uint8_t i = 0; i < 4; ++i) inv.add(invertChannel[i]);
   JsonArray channels = doc["channels"].to<JsonArray>();
   for (uint8_t i = 0; i < 8; ++i) channels.add(sbusChannels[i]);
   JsonArray outputs = doc["outputs"].to<JsonArray>();
   for (uint8_t i = 0; i < PWM_OUTPUT_COUNT; ++i) outputs.add(outputPulse[i]);
+}
+
+void handleStatus() {
+  JsonDocument doc;
+  fillStatus(doc);
   server.send(200, "application/json", jsonResponse(doc));
+}
+
+void broadcastStatus() {
+  if (!controlWs.connectedClients()) return;
+  JsonDocument doc;
+  doc["type"] = "status";
+  fillStatus(doc);
+  String payload;
+  serializeJson(doc, payload);
+  controlWs.broadcastTXT(payload);
 }
 
 void handleRecords() {
@@ -810,9 +833,7 @@ void handleRecords() {
   server.send(200, "application/json", jsonResponse(doc));
 }
 
-void handleManual() {
-  JsonDocument doc;
-  if (!parseBody(doc)) return sendResult(false, "Некорректный JSON");
+void applyManualCommand(JsonDocument &doc) {
   if (doc["cancelCruise"] | false) {
     wifiCruiseActive = false;
     wifiCruiseThrottle = 0.0f;
@@ -821,12 +842,39 @@ void handleManual() {
   wifiSteering = constrain(doc["steer"] | 0.0f, -1.0f, 1.0f);
   if (doc["channels"].is<JsonArray>()) {
     JsonArray channels = doc["channels"].as<JsonArray>();
-    for (uint8_t i = 0; i < 6 && i < channels.size(); ++i) wifiChannelPulse[i] = constrain(channels[i].as<int>(), 1000, 2000);
+    for (uint8_t i = 0; i < 6 && i < channels.size(); ++i) {
+      wifiChannelPulse[i] = constrain(channels[i].as<int>(), 1000, 2000);
+    }
   }
   wifiCommandSeen = true;
   lastWifiCommandMs = millis();
   ++wifiCommandCount;
+}
+
+void handleManual() {
+  JsonDocument doc;
+  if (!parseBody(doc)) return sendResult(false, "Некорректный JSON");
+  applyManualCommand(doc);
   sendResult(true);
+}
+
+void webSocketEvent(uint8_t client, WStype_t type, uint8_t *payload, size_t length) {
+  (void)client;
+  if (type == WStype_DISCONNECTED) {
+    if (controlSource == "wifi") {
+      wifiCommandSeen = false;
+      wifiThrottle = 0.0f;
+      wifiSteering = 0.0f;
+    }
+    return;
+  }
+  if (type != WStype_TEXT) return;
+
+  JsonDocument doc;
+  if (deserializeJson(doc, payload, length)) return;
+  String packetType = doc["type"] | "manual";
+  if (packetType != "manual") return;
+  applyManualCommand(doc);
 }
 
 void handleCruise() {
@@ -970,6 +1018,9 @@ void setupWeb() {
   server.on("/api/play/stop", HTTP_POST, handlePlayStop);
   server.on("/api/delete", HTTP_POST, handleDelete);
   server.begin();
+
+  controlWs.begin();
+  controlWs.onEvent(webSocketEvent);
 }
 
 void setup() {
@@ -1014,11 +1065,14 @@ void setup() {
                 fsReady ? "OK" : "NOT MOUNTED",
                 SBUS_INVERTED ? "yes" : "no");
   Serial.println("SBUS CH1-CH8 -> PCA PWM1-PWM8; PCA PWM16 power starts LOW.");
+  Serial.println("Phone control: WebSocket ws://192.168.4.1:81/ | 50 Hz commands | 10 Hz telemetry | 300 ms failsafe.");
 }
 
 void loop() {
+  controlWs.loop(); // low-latency phone control is serviced before HTTP
   readSbus();
   server.handleClient();
+  controlWs.loop();
 
   uint32_t now = millis();
 
@@ -1051,6 +1105,11 @@ void loop() {
       // Route recording remains available only while motor power is enabled.
       if (powerEnabled) recordTick();
     }
+  }
+
+  if (now - lastWsStatusMs >= WS_STATUS_INTERVAL_MS) {
+    lastWsStatusMs = now;
+    broadcastStatus();
   }
 
   if (now - lastStatusLogMs >= 1000) {
