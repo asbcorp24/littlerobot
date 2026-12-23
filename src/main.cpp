@@ -79,6 +79,7 @@ float wifiCruiseThrottle = 0.0f;
 uint16_t wifiChannelPulse[6] = {1500, 1500, 1500, 1500, 1500, 1500}; // CH3-CH8 in Wi-Fi mode
 uint8_t channelMode[6] = {0, 0, 0, 0, 0, 0}; // 0 = 3-position switch, 1 = rotary dial
 uint32_t lastWifiCommandMs = 0;
+uint32_t wifiCommandCount = 0;
 
 uint16_t outputPulse[PWM_OUTPUT_COUNT] = {1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500};
 uint32_t lastControlTickMs = 0;
@@ -205,6 +206,24 @@ details summary{cursor:pointer;font-weight:650} .dangerText{color:#fca5a5}
 <div class="card"><h2>Диагностика</h2><div class="small" id="diag">Ожидание данных…</div><div id="channels" class="small" style="margin-top:8px"></div><div id="outputs" class="small" style="margin-top:8px"></div></div>
 <script>
 let cmd={throttle:0,steer:0,channels:[1500,1500,1500,1500,1500,1500]},source='rc',power=false,cruiseActive=false,cruiseThrottleCandidate=0,settingsLoaded=false,channelModes=[0,0,0,0,0,0];
+let manualRequestInFlight=false,manualDirty=false;
+async function sendManualLatest(){
+ if(source!=='wifi')return;
+ if(manualRequestInFlight){manualDirty=true;return;}
+ manualRequestInFlight=true;manualDirty=false;
+ const controller=new AbortController();
+ const timeout=setTimeout(()=>controller.abort(),1500);
+ try{
+  const response=await fetch('/api/manual',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(cmd),signal:controller.signal,cache:'no-store'});
+  if(!response.ok)throw new Error('HTTP '+response.status);
+  await response.json();
+ }catch(e){}
+ finally{
+  clearTimeout(timeout);
+  manualRequestInFlight=false;
+  if(manualDirty&&source==='wifi')sendManualLatest();
+ }
+}
 function post(url,data={}){return fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}).then(r=>r.json())}
 function setStick(k,event){if(source!=='wifi')return;const pad=document.getElementById(k+'Stick'),rect=pad.getBoundingClientRect(),radius=Math.min(rect.width,rect.height)*0.39;let v=0,dx=0,dy=0;if(k==='throttle'){v=Math.max(-1,Math.min(1,(rect.top+rect.height/2-event.clientY)/radius));dy=-v*radius}else{v=Math.max(-1,Math.min(1,(event.clientX-(rect.left+rect.width/2))/radius));dx=v*radius}cmd[k]=v;if(k==='throttle')cruiseThrottleCandidate=Math.abs(v)>=0.08?v:0;const pct=Math.round(v*100);document.getElementById(k+'Val').textContent=(pct>0?'+':'')+pct+'%';document.getElementById(k+'Knob').style.transform='translate(calc(-50% + '+dx+'px),calc(-50% + '+dy+'px))';pad.setAttribute('aria-valuenow',String(pct))}
 function resetStick(k){cmd[k]=0;const knob=document.getElementById(k+'Knob');if(knob)knob.style.transform='translate(-50%,-50%)';const value=document.getElementById(k+'Val');if(value)value.textContent='0%';const pad=document.getElementById(k+'Stick');if(pad)pad.setAttribute('aria-valuenow','0')}
@@ -231,7 +250,7 @@ function saveSettings(){const invert=[...document.querySelectorAll('.invert')].m
 function renderRecords(items){const el=document.getElementById('records');el.innerHTML='';if(!items.length){el.innerHTML='<div class="small">Записей пока нет</div>';return}items.forEach(x=>{const row=document.createElement('div');row.className='recordrow';const info=document.createElement('div'),title=document.createElement('b'),meta=document.createElement('div');title.textContent=x.title;meta.className='small';meta.textContent=x.duration+' · '+x.frames+' кадров';info.append(title,meta);const actions=document.createElement('div'),play=document.createElement('button'),del=document.createElement('button');play.className='good';play.textContent='▶';play.onclick=()=>playFile(x.file);del.textContent='✕';del.onclick=()=>deleteFile(x.file);actions.append(play,del);row.append(info,actions);el.append(row)})}
 function loadRecords(){fetch('/api/records').then(r=>r.json()).then(j=>renderRecords(j.records||[])).catch(()=>{})}
 function update(){fetch('/api/status').then(r=>r.json()).then(s=>{power=s.power;if(source!==s.source){source=s.source;resetManualControls();syncControlEnabled()}setCruiseUi(!!s.cruise,s.cruiseThrottle||0);document.getElementById('source').value=source;document.getElementById('power').textContent=power?'ВКЛ':'ВЫКЛ';document.getElementById('powerBtn').textContent=power?'Выключить питание':'Включить питание';document.getElementById('sbus').textContent=s.sbus?'OK':'Нет сигнала';document.getElementById('sbus').style.color=s.sbus?'#4ade80':'#fca5a5';document.getElementById('sourceLabel').textContent=source==='rc'?'Радиопульт':'Телефон';document.getElementById('mixBadge').textContent=s.mix==='esp'?'● MIX ESP32':'● MIX TX';document.getElementById('mixBadge').style.color=s.mix==='esp'?'#4ade80':'#93c5fd';const espMix=s.mix==='esp';document.getElementById('leftStickTitle').textContent=espMix?'ЛЕВЫЙ ДЖОЙСТИК · ГАЗ':'ЛЕВЫЙ ДЖОЙСТИК · ЛЕВАЯ ГУСЕНИЦА';document.getElementById('rightStickTitle').textContent=espMix?'ПРАВЫЙ ДЖОЙСТИК · ПОВОРОТ':'ПРАВЫЙ ДЖОЙСТИК · ПРАВАЯ ГУСЕНИЦА';document.getElementById('stickHint').textContent=source==='wifi'?(espMix?'MIX ESP: левый джойстик задаёт газ, правый — поворот.':'MIX TX: джойстики независимо управляют гусеницами.'):'Выбери «Телефон Wi-Fi», чтобы управлять каналами с телефона.';document.getElementById('runMode').textContent=s.playing?'ВОСПРОИЗВЕДЕНИЕ':s.recording?'ЗАПИСЬ':'Ручное управление';document.getElementById('recState').textContent=s.recording?'● Идёт запись':'Запись не ведётся';if(!settingsLoaded){channelModes=(s.channelModes||[0,0,0,0,0,0]).slice(0,6);while(channelModes.length<6)channelModes.push(0);document.getElementById('mix').value=s.mixSetting||s.mix;document.getElementById('deadzone').value=s.deadzone;document.getElementById('deadVal').textContent=s.deadzone+' мкс';document.getElementById('sensitivity').value=s.sensitivity;document.getElementById('sensVal').textContent=s.sensitivity+'%';document.querySelectorAll('.invert').forEach((x,i)=>x.checked=!!s.invert[i]);renderChannelSettings();renderChannelControls();settingsLoaded=true}document.getElementById('diag').textContent='Кадров SBUS: '+s.sbusFrames+' · failsafe: '+(s.sbusFailsafe?'ДА':'нет')+' · потеря кадра: '+(s.sbusFrameLost?'ДА':'нет')+' · PCA9685: '+(s.pca?'OK':'ОШИБКА')+' · LittleFS свободно: '+s.fsFree+' байт';document.getElementById('channels').textContent='SBUS raw CH1–CH8: '+s.channels.join(' / ');document.getElementById('outputs').textContent='PCA PWM1–PWM8: '+s.outputs.join(' / ')+' мкс · PWM16 питание: '+s.powerPwmUs+' мкс'}).catch(()=>{document.getElementById('wifiLamp').className='lamp warn'})}
-bindStick('throttle');bindStick('steer');syncControlEnabled();setInterval(()=>{if(source==='wifi')post('/api/manual',cmd).catch(()=>{})},100);document.addEventListener('visibilitychange',()=>{if(document.hidden&&source==='wifi'){disengageCruise();resetManualControls();post('/api/manual',cmd).catch(()=>{})}});setInterval(update,500);loadRecords();update();
+bindStick('throttle');bindStick('steer');syncControlEnabled();setInterval(sendManualLatest,100);document.addEventListener('visibilitychange',()=>{if(document.hidden&&source==='wifi'){disengageCruise();resetManualControls();post('/api/manual',cmd).catch(()=>{})}});setInterval(update,1000);loadRecords();update();
 </script></body></html>
 )HTML";
 
@@ -806,6 +825,7 @@ void handleManual() {
   }
   wifiCommandSeen = true;
   lastWifiCommandMs = millis();
+  ++wifiCommandCount;
   sendResult(true);
 }
 
@@ -1035,11 +1055,13 @@ void loop() {
 
   if (now - lastStatusLogMs >= 1000) {
     lastStatusLogMs = now;
-    Serial.printf("SBUS=%d failsafe=%d lost=%d frames=%lu CH1-CH8 raw=%u,%u,%u,%u,%u,%u,%u,%u | source=%s power=%d PWM16=%u rec=%d play=%d PCA=%d | PWM1-8=%u,%u,%u,%u,%u,%u,%u,%u\n",
+    Serial.printf("SBUS=%d failsafe=%d lost=%d frames=%lu CH1-CH8 raw=%u,%u,%u,%u,%u,%u,%u,%u | source=%s power=%d PWM16=%u rec=%d play=%d PCA=%d | WIFI throttle=%+.2f steer=%+.2f cmd=%lu age=%lu ms | PWM1-8=%u,%u,%u,%u,%u,%u,%u,%u\n",
       sbusValid, sbusFailsafe, sbusFrameLost, (unsigned long)sbusFrameCount,
       sbusChannels[0], sbusChannels[1], sbusChannels[2], sbusChannels[3],
       sbusChannels[4], sbusChannels[5], sbusChannels[6], sbusChannels[7],
       controlSource.c_str(), powerEnabled, powerEnabled ? 2000 : 0, recording, playing, pcaReady,
+      wifiThrottle, wifiSteering, (unsigned long)wifiCommandCount,
+      (unsigned long)(wifiCommandSeen ? millis() - lastWifiCommandMs : 0),
       outputPulse[0], outputPulse[1], outputPulse[2], outputPulse[3],
       outputPulse[4], outputPulse[5], outputPulse[6], outputPulse[7]);
   }
