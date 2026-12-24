@@ -623,15 +623,9 @@ bool driveInputsNeutral() {
 }
 
 bool inputsNeutral() {
-  if (!driveInputsNeutral()) return false;
-  if (controlSource == "rc") {
-    for (uint8_t ch = 2; ch < 8; ++ch) {
-      if (fabsf(sbusNormalized(ch)) > 0.08f) return false;
-    }
-    return true;
-  }
-  for (uint8_t i = 0; i < 6; ++i) if (abs((int)wifiChannelPulse[i] - 1500) > 40) return false;
-  return true;
+  // Playback start safety checks only the two traction channels (CH1/CH2).
+  // Auxiliary channels CH3-CH8 must not block route playback.
+  return driveInputsNeutral();
 }
 
 uint16_t sbusToPulse(uint8_t channel) {
@@ -771,23 +765,42 @@ bool readNextPlaybackFrame() {
   return true;
 }
 
-bool startPlayback(const String &fileName) {
-  if (!fsReady || playing || recording || !controlFresh()) return false;
-  if (!inputsNeutral()) return false;
+bool startPlayback(const String &fileName, String &error) {
+  error = "";
+  if (!fsReady) { error = "LittleFS не смонтирована: память с маршрутами недоступна"; return false; }
+  if (playing) { error = "Воспроизведение уже запущено"; return false; }
+  if (recording) { error = "Сначала останови запись маршрута"; return false; }
+  if (!controlFresh()) {
+    error = controlSource == "rc"
+      ? "Нет актуального сигнала SBUS: проверь приёмник и радиосвязь"
+      : "Нет актуальной связи с телефоном: проверь Wi-Fi и страницу управления";
+    return false;
+  }
+  if (!inputsNeutral()) {
+    error = "Гусеницы не в нейтрали: отпусти CH1 и CH2 (газ и поворот). CH3–CH8 не проверяются";
+    return false;
+  }
   String path = cleanRouteFile(fileName);
-  if (!path.length() || !LittleFS.exists(path)) return false;
+  if (!path.length()) { error = "Некорректное имя файла маршрута"; return false; }
+  if (!LittleFS.exists(path)) { error = "Файл маршрута не найден в LittleFS: " + path; return false; }
 
   playbackFile = LittleFS.open(path, FILE_READ);
-  if (!playbackFile) return false;
+  if (!playbackFile) { error = "Не удалось открыть файл маршрута: " + path; return false; }
   RouteHeader header{};
-  if (playbackFile.read((uint8_t *)&header, sizeof(header)) != sizeof(header) ||
-      memcmp(header.magic, "LRB1", 4) != 0 || (header.version != 1 && header.version != 2 && header.version != 3 && header.version != 4)) {
+  if (playbackFile.read((uint8_t *)&header, sizeof(header)) != sizeof(header)) {
     playbackFile.close();
+    error = "Файл маршрута повреждён: не удалось прочитать заголовок";
+    return false;
+  }
+  if (memcmp(header.magic, "LRB1", 4) != 0 || (header.version != 1 && header.version != 2 && header.version != 3 && header.version != 4)) {
+    playbackFile.close();
+    error = "Неподдерживаемый формат или версия файла маршрута";
     return false;
   }
   playbackRouteVersion = header.version;
   if (!readNextPlaybackFrame()) {
     playbackFile.close();
+    error = "В файле маршрута нет кадров или данные повреждены";
     return false;
   }
   currentRecordName = path.substring(1);
@@ -1151,7 +1164,8 @@ void handlePlay() {
   JsonDocument doc;
   if (!parseBody(doc)) return sendResult(false, "Некорректный JSON");
   String file = doc["file"] | "";
-  if (!startPlayback(file)) return sendResult(false, "Не удалось запустить: проверь нейтраль, связь и файл (PWM16 не требуется)");
+  String error;
+  if (!startPlayback(file, error)) return sendResult(false, error.length() ? error : "Не удалось запустить воспроизведение");
   sendResult(true);
 }
 
