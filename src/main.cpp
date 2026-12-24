@@ -260,14 +260,15 @@ function applyLiveStatus(s){
  document.getElementById('channels').textContent='SBUS raw CH1–CH8: '+s.channels.join(' / ');
  document.getElementById('outputs').textContent='PCA PWM1–PWM8: '+s.outputs.join(' / ')+' мкс · PWM16 питание: '+s.powerPwmUs+' мкс';
 }
+let wsRetryDelay=500;
 function connectControlSocket(){
- if(controlSocket&&controlSocket.readyState===WebSocket.OPEN)return;
+ if(controlSocket&&(controlSocket.readyState===WebSocket.OPEN||controlSocket.readyState===WebSocket.CONNECTING))return;
  const scheme=location.protocol==='https:'?'wss:':'ws:';
  const socket=new WebSocket(scheme+'//'+location.hostname+':81/');
  controlSocket=socket;
- socket.onopen=()=>{wsConnected=true;sendManualSocket();};
+ socket.onopen=()=>{wsConnected=true;wsRetryDelay=500;sendManualSocket();};
  socket.onmessage=e=>{try{const s=JSON.parse(e.data);if(s.type==='status')applyLiveStatus(s);}catch(err){}};
- socket.onclose=()=>{wsConnected=false;if(controlSocket===socket)controlSocket=null;setTimeout(connectControlSocket,750);};
+ socket.onclose=()=>{wsConnected=false;if(controlSocket===socket)controlSocket=null;const wait=wsRetryDelay;wsRetryDelay=Math.min(10000,Math.round(wsRetryDelay*1.7));setTimeout(connectControlSocket,wait);};
  socket.onerror=()=>{try{socket.close();}catch(e){}};
 }
 let pcaCalConfirmed=false;
@@ -276,7 +277,7 @@ function pcaCal(pulse,save=false,stop=false){
  if(!stop&&!pcaCalConfirmed){if(!confirm('Силовое питание всех двигателей физически отключено?'))return;pcaCalConfirmed=true}
  post('/api/pca/calibration',{hz:Math.round(Number(document.getElementById('pcaOsc').value)*1000000),pwmHz:Number(document.getElementById('pcaFreq').value),channel:Number(document.getElementById('pcaCh').value),pulse,save,stop}).then(r=>{if(!r.ok)alert(r.error);else if(stop)pcaCalConfirmed=false}).catch(()=>alert('Нет связи'));
 }
-function post(url,data={}){return fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}).then(r=>r.json())}
+function post(url,data={}){return fetch(url,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:AbortSignal.timeout(5000)}).then(r=>r.json())}
 function saveRouterWifi(){
  const ssid=document.getElementById('routerSsid').value.trim();
  const password=document.getElementById('routerPassword').value;
@@ -298,7 +299,7 @@ function disconnectRouterWifi(){
  }).catch(()=>alert('Нет ответа ESP32'));
 }
 function refreshNetworkStatus(){
- fetch('/api/status').then(r=>r.json()).then(s=>{
+ fetch('/api/status?_='+Date.now(),{cache:'no-store',signal:AbortSignal.timeout(4000)}).then(r=>r.json()).then(s=>{
   const el=document.getElementById('routerStatus');
   if(!el)return;
   const ap='Точка доступа: '+s.apIp+' (LittleRobot)';
@@ -974,7 +975,7 @@ void handleWifiConfig() {
   prefs.putString("wifiPass", routerPassword);
 
   WiFi.mode(WIFI_AP_STA);
-  WiFi.setAutoReconnect(true);
+  WiFi.setAutoReconnect(false);
   WiFi.begin(routerSsid.c_str(), routerPassword.c_str());
   lastStaReconnectMs = millis();
 
@@ -1311,8 +1312,16 @@ void setup() {
 
   WiFi.mode(WIFI_AP_STA);
   WiFi.setSleep(false);
-  WiFi.setAutoReconnect(true);
-  WiFi.softAP(AP_SSID, AP_PASSWORD);
+  // AP and STA share one radio. Disable implicit reconnects; reconnect STA
+  // manually only when no phone is using the LittleRobot access point.
+  WiFi.setAutoReconnect(false);
+  IPAddress apIp(192, 168, 4, 1);
+  IPAddress apGateway(192, 168, 4, 1);
+  IPAddress apMask(255, 255, 255, 0);
+  WiFi.softAPConfig(apIp, apGateway, apMask);
+  if (!WiFi.softAP(AP_SSID, AP_PASSWORD, 6, false, 4)) {
+    Serial.println("ERROR: LittleRobot access point failed to start");
+  }
   if (routerSsid.length()) {
     WiFi.begin(routerSsid.c_str(), routerPassword.c_str());
     lastStaReconnectMs = millis();
@@ -1343,8 +1352,11 @@ void loop() {
 
   uint32_t now = millis();
 
-  if (routerSsid.length() && WiFi.status() != WL_CONNECTED &&
-      now - lastStaReconnectMs >= 15000) {
+  // AP and STA share one ESP32 radio. Reconnecting STA while a phone is
+  // attached can move the AP to another channel and strand the connected phone.
+  const bool phoneConnectedToAp = WiFi.softAPgetStationNum() > 0;
+  if (routerSsid.length() && !phoneConnectedToAp &&
+      WiFi.status() != WL_CONNECTED && now - lastStaReconnectMs >= 30000) {
     lastStaReconnectMs = now;
     WiFi.reconnect();
   }
