@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <esp_arduino_version.h>
 #include <Wire.h>
 #include <WiFi.h>
 #include <WebServer.h>
@@ -13,6 +14,12 @@
 // TXS0108E: A/LV=3.3V (ESP32), B/HV=5V (PCA9685 I2C).
 // SBUS CH1-CH8 map one-to-one to PCA9685 PWM1-PWM8 (zero-based channels 0-7).
 
+static constexpr int STEP_PIN = 25;
+static constexpr int DIR_PIN = 26;
+static constexpr int STEP_LEDC_CHANNEL = 0;
+static constexpr int STEP_DEADZONE_US = 20;
+static constexpr int STEP_MAX_HZ = 1500;
+static constexpr int STEP_MIN_HZ = 80;
 static constexpr int SBUS_RX_PIN = 16;
 static constexpr int I2C_SDA_PIN = 21; // TXS0108E A1/LV1 -> B1/HV1 -> PCA9685 SDA
 static constexpr int I2C_SCL_PIN = 22; // TXS0108E A2/LV2 -> B2/HV2 -> PCA9685 SCL;
@@ -327,9 +334,67 @@ void writePwmChannel(uint8_t channel, uint16_t pulseUs) {
   else pca.setPWM(channel, 0, pulseToTicks(clampPulse(pulseUs)));
 }
 
+// CH8 mirrors the final PWM output, including recorded routes.
+bool stepReady = false;
+uint32_t stepHz = 0;
+bool stepDirection = false;
+bool stepNeedsNeutral = true;
+void stopStep() {
+  if (stepReady && stepHz) {
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+    ledcWrite(STEP_PIN, 0);
+#else
+    ledcWrite(STEP_LEDC_CHANNEL, 0);
+#endif
+  }
+  stepHz = 0;
+}
+void setupStep() {
+  pinMode(DIR_PIN, OUTPUT);
+  digitalWrite(DIR_PIN, LOW);
+  pinMode(STEP_PIN, OUTPUT);
+  digitalWrite(STEP_PIN, LOW);
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  stepReady = ledcAttach(STEP_PIN, STEP_MIN_HZ, 8);
+#else
+  stepReady = ledcSetup(STEP_LEDC_CHANNEL, STEP_MIN_HZ, 8) > 0;
+  if (stepReady) ledcAttachPin(STEP_PIN, STEP_LEDC_CHANNEL);
+#endif
+  Serial.printf("CH8 STEP/DIR: %s (GPIO25/26)\n", stepReady ? "OK" : "ERROR");
+}
+void updateStep(uint16_t pulse) {
+  if (!stepReady) return;
+  int delta = constrain((int)pulse, 1000, 2000) - 1500;
+  int magnitude = abs(delta);
+  if (magnitude <= STEP_DEADZONE_US) {
+    stopStep();
+    stepNeedsNeutral = false;
+    return;
+  }
+  if (stepNeedsNeutral) { stopStep(); return; }
+  bool direction = delta > 0;
+  if (direction != stepDirection) {
+    stopStep();
+    delayMicroseconds(10);
+    digitalWrite(DIR_PIN, direction ? HIGH : LOW);
+    stepDirection = direction;
+    delayMicroseconds(10);
+  }
+  uint32_t hz = map(magnitude, STEP_DEADZONE_US + 1, 500, STEP_MIN_HZ, STEP_MAX_HZ);
+  if (hz != stepHz) {
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+    stepHz = ledcWriteTone(STEP_PIN, hz);
+#else
+    stepHz = ledcWriteTone(STEP_LEDC_CHANNEL, hz);
+#endif
+  }
+}
 float sbusNormalized(uint8_t channel);
+bool controlFresh();
 void writeAllOutputs() {
   for (uint8_t i = 0; i < PWM_OUTPUT_COUNT; ++i) writePwmChannel(i, outputPulse[i]);
+  if (controlFresh()) updateStep(outputPulse[7]);
+  else { stopStep(); stepNeedsNeutral = true; }
 }
 
 float applyDeadzone(float value);
@@ -794,6 +859,9 @@ void fillStatus(JsonDocument &doc) {
   doc["sbusFrameLost"] = sbusFrameLost;
   doc["sbusFrames"] = sbusFrameCount;
   doc["pca"] = pcaReady;
+  doc["stepHz"] = stepHz;
+  doc["stepDir"] = stepDirection;
+  doc["stepReady"] = stepReady;
   doc["fs"] = fsReady;
   doc["fsFree"] = fsReady ? LittleFS.totalBytes() - LittleFS.usedBytes() : 0;
   doc["power"] = powerEnabled;
@@ -1120,6 +1188,7 @@ void setupWeb() {
 void setup() {
   Serial.begin(115200);
   delay(100);
+  setupStep();
 
   pinMode(PCA_OE_PIN, OUTPUT);
   digitalWrite(PCA_OE_PIN, LOW); // PCA9685 outputs stay enabled permanently
@@ -1197,6 +1266,7 @@ void loop() {
     }
   }
 
+  if (!controlFresh()) { stopStep(); stepNeedsNeutral = true; }
   if (playing) {
     // On Wi-Fi loss, stop playback and neutralize drive PWM, but leave PWM16
     // enabled. On RC signal loss, retain the full power-off failsafe.
@@ -1245,5 +1315,6 @@ void loop() {
       (unsigned long)(wifiCommandSeen ? millis() - lastWifiCommandMs : 0),
       outputPulse[0], outputPulse[1], outputPulse[2], outputPulse[3],
       outputPulse[4], outputPulse[5], outputPulse[6], outputPulse[7]);
+    Serial.printf("STEP=%lu Hz DIR=%d\n", (unsigned long)stepHz, stepDirection);
   }
 }
