@@ -1056,6 +1056,7 @@ void webSocketEvent(uint8_t client, WStype_t type, uint8_t *payload, size_t leng
 }
 
 void handleCruise() {
+  if (pcaTestActive) return sendResult(false, "Заверши калибровку PCA");
   JsonDocument doc;
   if (!parseBody(doc)) return sendResult(false, "Некорректный JSON");
   const bool enabled = doc["enabled"] | false;
@@ -1077,6 +1078,7 @@ void handleCruise() {
 }
 
 void handleSource() {
+  if (pcaTestActive) return sendResult(false, "Заверши калибровку PCA");
   JsonDocument doc;
   if (!parseBody(doc)) return sendResult(false, "Некорректный JSON");
   String requested = doc["source"] | "rc";
@@ -1144,6 +1146,7 @@ void handlePcaCalibration() {
   int us = doc["pulse"] | 1500;
   if (hz < 20000000 || hz > 30000000 || ch < 0 || ch >= 8 || (us != 1000 && us != 1500 && us != 2000)) return sendResult(false, "Недопустимые параметры");
   pcaTestActive = true; pcaTestStarted = millis();
+  wifiCruiseActive = false; wifiCruiseThrottle = 0.0f;
   stopStep(); stepNeedsNeutral = true;
   writePwmChannel(PWM_POWER, 0);
   if ((uint32_t)hz != pcaOscHz) {
@@ -1153,7 +1156,11 @@ void handlePcaCalibration() {
     pcaPrescale = pca.readPrescale();
   }
   pcaTestChannel = ch; pcaTestPulse = us;
-  for (uint8_t i = 0; i < PWM_POWER; ++i) writePwmChannel(i, i == ch ? us : 1500);
+  for (uint8_t i = 0; i < PWM_POWER; ++i) {
+    const uint16_t pulse = i == ch ? us : 1500;
+    if (i < PWM_OUTPUT_COUNT) outputPulse[i] = pulse;
+    writePwmChannel(i, pulse);
+  }
   if (doc["save"] | false) prefs.putUInt("pcaOsc", pcaOscHz);
   sendResult(true);
 }
@@ -1169,6 +1176,7 @@ void handleStop() {
 }
 
 void handleSettings() {
+  if (pcaTestActive) return sendResult(false, "Заверши калибровку PCA");
   JsonDocument doc;
   if (!parseBody(doc)) return sendResult(false, "Некорректный JSON");
   if (powerEnabled || recording || playing) return sendResult(false, "Выключи питание перед изменением настроек");
@@ -1177,6 +1185,7 @@ void handleSettings() {
 }
 
 void handleRecordStart() {
+  if (pcaTestActive) return sendResult(false, "Заверши калибровку PCA");
   JsonDocument doc;
   if (!parseBody(doc)) return sendResult(false, "Некорректный JSON");
   String title = doc["title"] | "Route";
@@ -1190,6 +1199,7 @@ void handleRecordStop() {
 }
 
 void handlePlay() {
+  if (pcaTestActive) return sendResult(false, "Заверши калибровку PCA");
   JsonDocument doc;
   if (!parseBody(doc)) return sendResult(false, "Некорректный JSON");
   String file = doc["file"] | "";
