@@ -35,7 +35,7 @@ static constexpr bool MIX_SWITCH_ENABLED = false;
 static constexpr uint8_t PWM_POWER = 15; // PCA PWM16: 2000 us ON, full LOW OFF
 static constexpr uint8_t PWM_OUTPUT_COUNT = 8; // Receiver has only 8 SBUS channels
 static constexpr uint8_t PCA_ADDRESS = 0x40;
-static constexpr uint16_t PWM_FREQUENCY_HZ = 50;
+static constexpr float PWM_DEFAULT_HZ = 71.43f;
 
 // PCA9685 has 16 independent PWM channels.
 // SBUS CH1-CH8 map to PCA PWM1-PWM8; PCA PWM16 is reserved for motor power.
@@ -62,7 +62,8 @@ Preferences prefs;
 
 bool pcaReady = false;
 uint32_t pcaOscHz = 25000000;
-uint8_t pcaPrescale = 121;
+uint8_t pcaPrescale = 84;
+float pcaPwmHz = PWM_DEFAULT_HZ;
 bool pcaTestActive = false;
 uint32_t pcaTestStarted = 0;
 uint8_t pcaTestChannel = 0;
@@ -233,7 +234,7 @@ details summary{cursor:pointer;font-weight:650} .dangerText{color:#fca5a5}
 <div id="channelModeSettings" class="channelModeSettings"></div>
 <button class="full primary" style="margin-top:10px" onclick="saveSettings()">Сохранить настройки</button>
 </div></details></div>
-<div class="card"><details><summary>Калибровка PCA9685</summary><div class="small">Физически отключите питание двигателей. Тест действует 30 секунд, STEP/DIR отключён. Частота относится ко всем 16 выходам.</div><div class="row"><label>Генератор, МГц</label><input id="pcaOsc" type="number" min="20" max="30" step="0.01" value="25"></div><div class="row"><label>Выход</label><select id="pcaCh"></select></div><div class="row"><button onclick="pcaCal(1000)">1000</button><button onclick="pcaCal(1500)">1500</button><button onclick="pcaCal(2000)">2000</button></div><div class="row"><button onclick="pcaCal(1500,true)">Сохранить частоту</button><button onclick="pcaCal(1500,false,true)">Завершить тест</button></div><div id="pcaCalInfo" class="small"></div></details></div><div class="card"><h2>Диагностика</h2><div class="small" id="diag">Ожидание данных…</div><div id="channels" class="small" style="margin-top:8px"></div><div id="outputs" class="small" style="margin-top:8px"></div></div>
+<div class="card"><details><summary>Калибровка PCA9685</summary><div class="small">Физически отключите питание двигателей. Тест действует 30 секунд, STEP/DIR отключён. Частота относится ко всем 16 выходам.</div><div class="row"><label>Частота PWM, Гц</label><input id="pcaFreq" type="number" min="40" max="100" step="0.01" value="71.43"></div><div class="row"><button onclick="document.getElementById('pcaFreq').value='71.43'">71,43 Гц</button><button onclick="document.getElementById('pcaFreq').value='50'">50 Гц</button></div><div class="row"><label>Генератор, МГц</label><input id="pcaOsc" type="number" min="20" max="30" step="0.01" value="25"></div><div class="row"><label>Выход</label><select id="pcaCh"></select></div><div class="row"><button onclick="pcaCal(1000)">1000</button><button onclick="pcaCal(1500)">1500</button><button onclick="pcaCal(2000)">2000</button></div><div class="row"><button onclick="pcaCal(1500,true)">Сохранить обе частоты</button><button onclick="pcaCal(1500,false,true)">Завершить тест</button></div><div id="pcaCalInfo" class="small"></div></details></div><div class="card"><h2>Диагностика</h2><div class="small" id="diag">Ожидание данных…</div><div id="channels" class="small" style="margin-top:8px"></div><div id="outputs" class="small" style="margin-top:8px"></div></div>
 <script>
 let cmd={throttle:0,steer:0,channels:[1500,1500,1500,1500,1500,1500]},source='rc',power=false,cruiseActive=false,cruiseThrottleCandidate=0,settingsLoaded=false,channelModes=[0,0,0,0,0,0];
 let controlSocket=null,wsConnected=false;
@@ -244,7 +245,7 @@ function sendManualSocket(){
  }catch(e){}
 }
 function applyLiveStatus(s){
- document.getElementById("pcaCalInfo").textContent="Генератор: "+(s.pcaOscHz/1000000).toFixed(2)+" МГц · "+(s.pcaTestActive?"ТЕСТ":"Обычный режим");
+ document.getElementById("pcaCalInfo").textContent="PWM: "+Number(s.pcaPwmHz).toFixed(2)+" Гц · расчётная: "+Number(s.pcaActualHz).toFixed(2)+" Гц · генератор: "+(s.pcaOscHz/1000000).toFixed(2)+" МГц · "+(s.pcaTestActive?"ТЕСТ":"Обычный режим");
  document.getElementById('diag').textContent='Кадров SBUS: '+s.sbusFrames+' · failsafe: '+(s.sbusFailsafe?'ДА':'нет')+' · потеря кадра: '+(s.sbusFrameLost?'ДА':'нет')+' · PCA9685: '+(s.pca?'OK':'ОШИБКА')+' · LittleFS свободно: '+s.fsFree+' байт · WS: '+(wsConnected?'подключён':'нет')+' · газ: '+Math.round((s.wifiThrottle||0)*100)+'% · поворот: '+Math.round((s.wifiSteering||0)*100)+'% · cmd: '+(s.wifiCommandCount||0)+' · age: '+(s.wifiCommandAgeMs||0)+' мс';
  document.getElementById('channels').textContent='SBUS raw CH1–CH8: '+s.channels.join(' / ');
  document.getElementById('outputs').textContent='PCA PWM1–PWM8: '+s.outputs.join(' / ')+' мкс · PWM16 питание: '+s.powerPwmUs+' мкс';
@@ -263,7 +264,7 @@ let pcaCalConfirmed=false;
 for(let i=0;i<8;i++){const o=document.createElement('option');o.value=i;o.textContent='PWM'+(i+1)+' (PCA '+i+')';document.getElementById('pcaCh').append(o)}
 function pcaCal(pulse,save=false,stop=false){
  if(!stop&&!pcaCalConfirmed){if(!confirm('Силовое питание всех двигателей физически отключено?'))return;pcaCalConfirmed=true}
- post('/api/pca/calibration',{hz:Math.round(Number(document.getElementById('pcaOsc').value)*1000000),channel:Number(document.getElementById('pcaCh').value),pulse,save,stop}).then(r=>{if(!r.ok)alert(r.error);else if(stop)pcaCalConfirmed=false}).catch(()=>alert('Нет связи'));
+ post('/api/pca/calibration',{hz:Math.round(Number(document.getElementById('pcaOsc').value)*1000000),pwmHz:Number(document.getElementById('pcaFreq').value),channel:Number(document.getElementById('pcaCh').value),pulse,save,stop}).then(r=>{if(!r.ok)alert(r.error);else if(stop)pcaCalConfirmed=false}).catch(()=>alert('Нет связи'));
 }
 function post(url,data={}){return fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}).then(r=>r.json())}
 function saveRouterWifi(){
@@ -322,7 +323,7 @@ function deleteFile(file){if(!confirm('Удалить '+file+'?'))return;post('/
 function saveSettings(){const invert=[...document.querySelectorAll('.invert')].map(x=>x.checked);post('/api/settings',{mix:document.getElementById('mix').value,deadzone:Number(document.getElementById('deadzone').value),sensitivity:Number(document.getElementById('sensitivity').value),invert,channelModes}).then(r=>{if(!r.ok)alert(r.error||'Ошибка сохранения')})}
 function renderRecords(items){const el=document.getElementById('records');el.innerHTML='';if(!items.length){el.innerHTML='<div class="small">Записей пока нет</div>';return}items.forEach(x=>{const row=document.createElement('div');row.className='recordrow';const info=document.createElement('div'),title=document.createElement('b'),meta=document.createElement('div');title.textContent=x.title;meta.className='small';meta.textContent=x.duration+' · '+x.frames+' кадров';info.append(title,meta);const actions=document.createElement('div'),play=document.createElement('button'),del=document.createElement('button');play.className='good';play.textContent='▶';play.onclick=()=>playFile(x.file);del.textContent='✕';del.onclick=()=>deleteFile(x.file);actions.append(play,del);row.append(info,actions);el.append(row)})}
 function loadRecords(){fetch('/api/records').then(r=>r.json()).then(j=>renderRecords(j.records||[])).catch(()=>{})}
-function update(){fetch('/api/status').then(r=>r.json()).then(s=>{power=s.power;if(source!==s.source){source=s.source;resetManualControls();syncControlEnabled()}setCruiseUi(!!s.cruise,s.cruiseThrottle||0);document.getElementById('source').value=source;document.getElementById('power').textContent=power?'ВКЛ':'ВЫКЛ';document.getElementById('powerBtn').textContent=power?'Выключить питание':'Включить питание';document.getElementById('sbus').textContent=s.sbus?'OK':'Нет сигнала';document.getElementById('sbus').style.color=s.sbus?'#4ade80':'#fca5a5';document.getElementById('sourceLabel').textContent=source==='rc'?'Радиопульт':'Телефон';document.getElementById('mixBadge').textContent=s.mix==='esp'?'● MIX ESP32':'● MIX TX';document.getElementById('mixBadge').style.color=s.mix==='esp'?'#4ade80':'#93c5fd';const espMix=s.mix==='esp';document.getElementById('leftStickTitle').textContent=espMix?'ЛЕВЫЙ ДЖОЙСТИК · ГАЗ':'ЛЕВЫЙ ДЖОЙСТИК · ЛЕВАЯ ГУСЕНИЦА';document.getElementById('rightStickTitle').textContent=espMix?'ПРАВЫЙ ДЖОЙСТИК · ПОВОРОТ':'ПРАВЫЙ ДЖОЙСТИК · ПРАВАЯ ГУСЕНИЦА';document.getElementById('stickHint').textContent=source==='wifi'?(espMix?'MIX ESP: левый джойстик задаёт газ, правый — поворот.':'MIX TX: джойстики независимо управляют гусеницами.'):'Выбери «Телефон Wi-Fi», чтобы управлять каналами с телефона.';document.getElementById('runMode').textContent=s.playing?'ВОСПРОИЗВЕДЕНИЕ':s.recording?'ЗАПИСЬ':'Ручное управление';document.getElementById('recState').textContent=s.recording?'● Идёт запись':'Запись не ведётся';if(!settingsLoaded){document.getElementById("pcaOsc").value=s.pcaOscHz/1000000;channelModes=(s.channelModes||[0,0,0,0,0,0]).slice(0,6);while(channelModes.length<6)channelModes.push(0);document.getElementById('mix').value=s.mixSetting||s.mix;document.getElementById('deadzone').value=s.deadzone;document.getElementById('deadVal').textContent=s.deadzone+' мкс';document.getElementById('sensitivity').value=s.sensitivity;document.getElementById('sensVal').textContent=s.sensitivity+'%';document.querySelectorAll('.invert').forEach((x,i)=>x.checked=!!s.invert[i]);renderChannelSettings();renderChannelControls();settingsLoaded=true}document.getElementById('diag').textContent='Кадров SBUS: '+s.sbusFrames+' · failsafe: '+(s.sbusFailsafe?'ДА':'нет')+' · потеря кадра: '+(s.sbusFrameLost?'ДА':'нет')+' · PCA9685: '+(s.pca?'OK':'ОШИБКА')+' · LittleFS свободно: '+s.fsFree+' байт';document.getElementById('channels').textContent='SBUS raw CH1–CH8: '+s.channels.join(' / ');document.getElementById('outputs').textContent='PCA PWM1–PWM8: '+s.outputs.join(' / ')+' мкс · PWM16 питание: '+s.powerPwmUs+' мкс'}).catch(()=>{document.getElementById('wifiLamp').className='lamp warn'})}
+function update(){fetch('/api/status').then(r=>r.json()).then(s=>{power=s.power;if(source!==s.source){source=s.source;resetManualControls();syncControlEnabled()}setCruiseUi(!!s.cruise,s.cruiseThrottle||0);document.getElementById('source').value=source;document.getElementById('power').textContent=power?'ВКЛ':'ВЫКЛ';document.getElementById('powerBtn').textContent=power?'Выключить питание':'Включить питание';document.getElementById('sbus').textContent=s.sbus?'OK':'Нет сигнала';document.getElementById('sbus').style.color=s.sbus?'#4ade80':'#fca5a5';document.getElementById('sourceLabel').textContent=source==='rc'?'Радиопульт':'Телефон';document.getElementById('mixBadge').textContent=s.mix==='esp'?'● MIX ESP32':'● MIX TX';document.getElementById('mixBadge').style.color=s.mix==='esp'?'#4ade80':'#93c5fd';const espMix=s.mix==='esp';document.getElementById('leftStickTitle').textContent=espMix?'ЛЕВЫЙ ДЖОЙСТИК · ГАЗ':'ЛЕВЫЙ ДЖОЙСТИК · ЛЕВАЯ ГУСЕНИЦА';document.getElementById('rightStickTitle').textContent=espMix?'ПРАВЫЙ ДЖОЙСТИК · ПОВОРОТ':'ПРАВЫЙ ДЖОЙСТИК · ПРАВАЯ ГУСЕНИЦА';document.getElementById('stickHint').textContent=source==='wifi'?(espMix?'MIX ESP: левый джойстик задаёт газ, правый — поворот.':'MIX TX: джойстики независимо управляют гусеницами.'):'Выбери «Телефон Wi-Fi», чтобы управлять каналами с телефона.';document.getElementById('runMode').textContent=s.playing?'ВОСПРОИЗВЕДЕНИЕ':s.recording?'ЗАПИСЬ':'Ручное управление';document.getElementById('recState').textContent=s.recording?'● Идёт запись':'Запись не ведётся';if(!settingsLoaded){document.getElementById("pcaOsc").value=s.pcaOscHz/1000000;document.getElementById("pcaFreq").value=s.pcaPwmHz;channelModes=(s.channelModes||[0,0,0,0,0,0]).slice(0,6);while(channelModes.length<6)channelModes.push(0);document.getElementById('mix').value=s.mixSetting||s.mix;document.getElementById('deadzone').value=s.deadzone;document.getElementById('deadVal').textContent=s.deadzone+' мкс';document.getElementById('sensitivity').value=s.sensitivity;document.getElementById('sensVal').textContent=s.sensitivity+'%';document.querySelectorAll('.invert').forEach((x,i)=>x.checked=!!s.invert[i]);renderChannelSettings();renderChannelControls();settingsLoaded=true}document.getElementById('diag').textContent='Кадров SBUS: '+s.sbusFrames+' · failsafe: '+(s.sbusFailsafe?'ДА':'нет')+' · потеря кадра: '+(s.sbusFrameLost?'ДА':'нет')+' · PCA9685: '+(s.pca?'OK':'ОШИБКА')+' · LittleFS свободно: '+s.fsFree+' байт';document.getElementById('channels').textContent='SBUS raw CH1–CH8: '+s.channels.join(' / ');document.getElementById('outputs').textContent='PCA PWM1–PWM8: '+s.outputs.join(' / ')+' мкс · PWM16 питание: '+s.powerPwmUs+' мкс'}).catch(()=>{document.getElementById('wifiLamp').className='lamp warn'})}
 bindStick('throttle');bindStick('steer');syncControlEnabled();connectControlSocket();setInterval(sendManualSocket,20);document.addEventListener('visibilitychange',()=>{if(document.hidden&&source==='wifi'){disengageCruise();resetManualControls();sendManualSocket();}});setInterval(update,1000);setInterval(refreshNetworkStatus,3000);loadRecords();update();refreshNetworkStatus();
 </script></body></html>
 )HTML";
@@ -479,6 +480,8 @@ String cleanRouteFile(String name) {
 void loadSettings() {
   prefs.begin("littlerobot", false);
   pcaOscHz = constrain(prefs.getUInt("pcaOsc", 25000000), 20000000UL, 30000000UL);
+  pcaPwmHz = prefs.getFloat("pcaPwmHz", PWM_DEFAULT_HZ);
+  if (!isfinite(pcaPwmHz) || pcaPwmHz < 40.0f || pcaPwmHz > 100.0f) pcaPwmHz = PWM_DEFAULT_HZ;
   routerSsid = prefs.getString("wifiSsid", "");
   routerPassword = prefs.getString("wifiPass", "");
   mixEsp32 = prefs.getBool("mixEsp", false);
@@ -874,6 +877,8 @@ void fillStatus(JsonDocument &doc) {
   doc["sbusFrames"] = sbusFrameCount;
   doc["pca"] = pcaReady;
   doc["pcaOscHz"] = pcaOscHz;
+  doc["pcaPwmHz"] = pcaPwmHz;
+  doc["pcaActualHz"] = pcaOscHz / (4096.0f * (pcaPrescale + 1.0f));
   doc["pcaPrescale"] = pcaPrescale;
   doc["pcaTestActive"] = pcaTestActive;
   doc["stepHz"] = stepHz;
@@ -1142,6 +1147,8 @@ void handlePcaCalibration() {
   if (!pcaReady || powerEnabled || recording || playing) return sendResult(false, "Отключи питание двигателей и останови запись/воспроизведение");
   if (doc["stop"] | false) { endPcaTest(); return sendResult(true); }
   int hz = doc["hz"] | (int)pcaOscHz;
+  float pwmHz = doc["pwmHz"] | pcaPwmHz;
+  if (!isfinite(pwmHz) || pwmHz < 40.0f || pwmHz > 100.0f) return sendResult(false, "Частота PWM должна быть 40–100 Гц");
   int ch = doc["channel"] | 0;
   int us = doc["pulse"] | 1500;
   if (hz < 20000000 || hz > 30000000 || ch < 0 || ch >= 8 || (us != 1000 && us != 1500 && us != 2000)) return sendResult(false, "Недопустимые параметры");
@@ -1149,10 +1156,11 @@ void handlePcaCalibration() {
   wifiCruiseActive = false; wifiCruiseThrottle = 0.0f;
   stopStep(); stepNeedsNeutral = true;
   writePwmChannel(PWM_POWER, 0);
-  if ((uint32_t)hz != pcaOscHz) {
+  if ((uint32_t)hz != pcaOscHz || fabsf(pwmHz - pcaPwmHz) > 0.001f) {
     pcaOscHz = hz;
+    pcaPwmHz = pwmHz;
     pca.setOscillatorFrequency(pcaOscHz);
-    pca.setPWMFreq(PWM_FREQUENCY_HZ);
+    pca.setPWMFreq(pcaPwmHz);
     pcaPrescale = pca.readPrescale();
   }
   pcaTestChannel = ch; pcaTestPulse = us;
@@ -1161,7 +1169,9 @@ void handlePcaCalibration() {
     if (i < PWM_OUTPUT_COUNT) outputPulse[i] = pulse;
     writePwmChannel(i, pulse);
   }
-  if (doc["save"] | false) prefs.putUInt("pcaOsc", pcaOscHz);
+  if (doc["save"] | false) {
+    if (!prefs.putUInt("pcaOsc", pcaOscHz) || !prefs.putFloat("pcaPwmHz", pcaPwmHz)) return sendResult(false, "Не удалось сохранить частоты");
+  }
   sendResult(true);
 }
 
@@ -1264,7 +1274,7 @@ void setup() {
     // is a 5V logic level for the external PWM input modules.
     pca.setOutputMode(true);
     pca.setOscillatorFrequency(pcaOscHz);
-    pca.setPWMFreq(PWM_FREQUENCY_HZ);
+    pca.setPWMFreq(pcaPwmHz);
     pcaPrescale = pca.readPrescale();
     delay(10);
 
