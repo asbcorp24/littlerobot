@@ -49,10 +49,6 @@ static constexpr size_t MAX_ROUTE_BYTES = 512 * 1024;
 
 static const char *AP_SSID = "LittleRobot";
 static const char *AP_PASSWORD = "Robot-Change-Me";
-String routerSsid;
-String routerPassword;
-uint32_t lastStaReconnectMs = 0;
-wl_status_t lastLoggedStaStatus = WL_IDLE_STATUS;
 
 WebServer server(80);
 WebSocketsServer controlWs(81);
@@ -219,14 +215,7 @@ details summary{cursor:pointer;font-weight:650} .dangerText{color:#fca5a5}
 <div id="records" style="margin-top:8px"><div class="small">Загрузка записей…</div></div>
 <div class="small" style="margin-top:8px">SBUS CH1–CH8 записываются на соответствующие выходы PCA9685 с частотой 4 кадра/с (каждые 250 мс), включая CH8 для PT01F. Запись доступна с радиопульта и телефона независимо от PWM16. Воспроизведение доступно при любом выбранном источнике управления; для безопасности требуется актуальная связь, включённое питание и нейтраль перед запуском.</div><div class="controlhint">Во время воспроизведения можно подруливать: правым джойстиком телефона или CH2 радиопульта. Записанный маршрут при этом не останавливается.</div></div>
 <div class="card"><details><summary>Настройки</summary><div style="margin-top:12px">
-<div class="settingsSection"><h3>Подключение к сети</h3>
-<div class="small">Точка доступа ESP32 работает постоянно: <b>LittleRobot</b> · <b>192.168.4.1</b>. Можно одновременно подключить ESP32 к домашнему роутеру и открывать страницу по IP роутера.</div>
-<label class="small" for="routerSsid" style="display:block;margin-top:10px">Имя сети роутера (SSID)</label>
-<input id="routerSsid" class="full" maxlength="32" placeholder="Например, Home Wi-Fi" autocomplete="off">
-<label class="small" for="routerPassword" style="display:block;margin-top:8px">Пароль роутера</label>
-<input id="routerPassword" class="full" type="password" maxlength="63" placeholder="Пароль Wi-Fi" autocomplete="new-password">
-<div class="grid" style="margin-top:9px"><button class="primary" onclick="saveRouterWifi()">Подключить к роутеру</button><button onclick="disconnectRouterWifi()">Отключить роутер</button></div>
-<div id="routerStatus" class="small" style="margin-top:9px">Проверка сетевого подключения…</div></div>
+<div class="settingsSection"><h3>Подключение к устройству</h3><div class="small">ESP32 работает только как точка доступа Wi-Fi: <b>LittleRobot</b> · адрес <b>http://192.168.4.1</b>. Подключение к домашнему роутеру отключено.</div></div>
 <div class="settingsSection"><h3>Частота и калибровка PCA9685</h3>
 <div class="small">Частота PWM и частота внутреннего генератора настраиваются независимо. Для теста физически отключите питание двигателей. Тест действует 30 секунд, STEP/DIR отключён.</div>
 <div class="row"><label>Частота PWM, Гц</label><input id="pcaFreq" type="number" min="40" max="100" step="0.01" value="71.43"></div>
@@ -278,38 +267,6 @@ function pcaCal(pulse,save=false,stop=false){
  post('/api/pca/calibration',{hz:Math.round(Number(document.getElementById('pcaOsc').value)*1000000),pwmHz:Number(document.getElementById('pcaFreq').value),channel:Number(document.getElementById('pcaCh').value),pulse,save,stop}).then(r=>{if(!r.ok)alert(r.error);else if(stop)pcaCalConfirmed=false}).catch(()=>alert('Нет связи'));
 }
 function post(url,data={}){return fetch(url,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:AbortSignal.timeout(5000)}).then(r=>r.json())}
-function saveRouterWifi(){
- const ssid=document.getElementById('routerSsid').value.trim();
- const password=document.getElementById('routerPassword').value;
- if(!ssid){alert('Укажи имя сети роутера');return;}
- document.getElementById('routerStatus').textContent='Сохраняю настройки и подключаюсь к роутеру…';
- post('/api/wifi',{ssid,password}).then(r=>{
-  if(!r.ok){alert(r.error||'Не удалось подключиться');return;}
-  document.getElementById('routerPassword').value='';
-  document.getElementById('routerStatus').textContent='Команда подключения отправлена. Ожидаю IP-адрес роутера…';
-  setTimeout(refreshNetworkStatus,1500);
- }).catch(()=>alert('Нет ответа ESP32. Открой страницу через точку доступа LittleRobot.'));
-}
-function disconnectRouterWifi(){
- post('/api/wifi',{disconnect:true}).then(r=>{
-  if(!r.ok){alert(r.error||'Не удалось отключить роутер');return;}
-  document.getElementById('routerPassword').value='';
-  document.getElementById('routerStatus').textContent='Роутер отключён. Точка доступа LittleRobot продолжает работать.';
-  refreshNetworkStatus();
- }).catch(()=>alert('Нет ответа ESP32'));
-}
-function refreshNetworkStatus(){
- fetch('/api/status?_='+Date.now(),{cache:'no-store',signal:AbortSignal.timeout(4000)}).then(r=>r.json()).then(s=>{
-  const el=document.getElementById('routerStatus');
-  if(!el)return;
-  const ap='Точка доступа: '+s.apIp+' (LittleRobot)';
-  const sta=s.staConnected?'Роутер: подключён к '+(s.staSsid||'сети')+' · IP ESP32: '+s.staIp:
-    (s.staSsid?'Роутер: подключение к '+s.staSsid+'…':'Роутер: не настроен');
-  el.textContent=ap+' | '+sta;
-  const ssid=document.getElementById('routerSsid');
-  if(ssid&&!ssid.value&&s.staSsid)ssid.value=s.staSsid;
- }).catch(()=>{const el=document.getElementById('routerStatus');if(el)el.textContent='Нет связи с ESP32. Попробуй открыть http://192.168.4.1';});
-}
 function setStick(k,event){if(source!=='wifi')return;const pad=document.getElementById(k+'Stick'),rect=pad.getBoundingClientRect(),radius=Math.min(rect.width,rect.height)*0.39;let v=0,dx=0,dy=0;if(k==='throttle'){v=Math.max(-1,Math.min(1,(rect.top+rect.height/2-event.clientY)/radius));dy=-v*radius}else{v=Math.max(-1,Math.min(1,(event.clientX-(rect.left+rect.width/2))/radius));dx=v*radius}cmd[k]=v;if(k==='throttle')cruiseThrottleCandidate=Math.abs(v)>=0.08?v:0;const pct=Math.round(v*100);document.getElementById(k+'Val').textContent=(pct>0?'+':'')+pct+'%';document.getElementById(k+'Knob').style.transform='translate(calc(-50% + '+dx+'px),calc(-50% + '+dy+'px))';pad.setAttribute('aria-valuenow',String(pct))}
 function resetStick(k){cmd[k]=0;const knob=document.getElementById(k+'Knob');if(knob)knob.style.transform='translate(-50%,-50%)';const value=document.getElementById(k+'Val');if(value)value.textContent='0%';const pad=document.getElementById(k+'Stick');if(pad)pad.setAttribute('aria-valuenow','0')}
 function bindStick(k){const pad=document.getElementById(k+'Stick');let active=null;pad.addEventListener('pointerdown',e=>{if(source!=='wifi')return;e.preventDefault();if(k==='throttle'&&cruiseActive){setCruiseUi(false);cmd.cancelCruise=true;sendManualSocket();cmd.cancelCruise=false;}active=e.pointerId;pad.setPointerCapture(active);setStick(k,e)});pad.addEventListener('pointermove',e=>{if(active===e.pointerId){e.preventDefault();setStick(k,e)}});const end=e=>{if(active===e.pointerId){active=null;resetStick(k)}};pad.addEventListener('pointerup',end);pad.addEventListener('pointercancel',end);pad.addEventListener('lostpointercapture',end)}
@@ -335,7 +292,7 @@ function saveSettings(){const invert=[...document.querySelectorAll('.invert')].m
 function renderRecords(items){const el=document.getElementById('records');el.innerHTML='';if(!items.length){el.innerHTML='<div class="small">Записей пока нет</div>';return}items.forEach(x=>{const row=document.createElement('div');row.className='recordrow';const info=document.createElement('div'),title=document.createElement('b'),meta=document.createElement('div');title.textContent=x.title;meta.className='small';meta.textContent=x.duration+' · '+x.frames+' кадров';info.append(title,meta);const actions=document.createElement('div'),play=document.createElement('button'),del=document.createElement('button');play.className='good';play.textContent='▶';play.onclick=()=>playFile(x.file);del.textContent='✕';del.onclick=()=>deleteFile(x.file);actions.append(play,del);row.append(info,actions);el.append(row)})}
 function loadRecords(){fetch('/api/records').then(r=>r.json()).then(j=>renderRecords(j.records||[])).catch(()=>{})}
 function update(){fetch('/api/status').then(r=>r.json()).then(s=>{power=s.power;if(source!==s.source){source=s.source;resetManualControls();syncControlEnabled()}setCruiseUi(!!s.cruise,s.cruiseThrottle||0);document.getElementById('source').value=source;document.getElementById('power').textContent=power?'ВКЛ':'ВЫКЛ';document.getElementById('powerBtn').textContent=power?'Выключить питание':'Включить питание';document.getElementById('sbus').textContent=s.sbus?'OK':'Нет сигнала';document.getElementById('sbus').style.color=s.sbus?'#4ade80':'#fca5a5';document.getElementById('sourceLabel').textContent=source==='rc'?'Радиопульт':'Телефон';document.getElementById('mixBadge').textContent=s.mix==='esp'?'● MIX ESP32':'● MIX TX';document.getElementById('mixBadge').style.color=s.mix==='esp'?'#4ade80':'#93c5fd';const espMix=s.mix==='esp';document.getElementById('leftStickTitle').textContent=espMix?'ЛЕВЫЙ ДЖОЙСТИК · ГАЗ':'ЛЕВЫЙ ДЖОЙСТИК · ЛЕВАЯ ГУСЕНИЦА';document.getElementById('rightStickTitle').textContent=espMix?'ПРАВЫЙ ДЖОЙСТИК · ПОВОРОТ':'ПРАВЫЙ ДЖОЙСТИК · ПРАВАЯ ГУСЕНИЦА';document.getElementById('stickHint').textContent=source==='wifi'?(espMix?'MIX ESP: левый джойстик задаёт газ, правый — поворот.':'MIX TX: джойстики независимо управляют гусеницами.'):'Выбери «Телефон Wi-Fi», чтобы управлять каналами с телефона.';document.getElementById('runMode').textContent=s.playing?'ВОСПРОИЗВЕДЕНИЕ':s.recording?'ЗАПИСЬ':'Ручное управление';document.getElementById('recState').textContent=s.recording?'● Идёт запись':'Запись не ведётся';if(!settingsLoaded){document.getElementById("pcaOsc").value=s.pcaOscHz/1000000;document.getElementById("pcaFreq").value=s.pcaPwmHz;channelModes=(s.channelModes||[0,0,0,0,0,0]).slice(0,6);while(channelModes.length<6)channelModes.push(0);document.getElementById('mix').value=s.mixSetting||s.mix;document.getElementById('deadzone').value=s.deadzone;document.getElementById('deadVal').textContent=s.deadzone+' мкс';document.getElementById('sensitivity').value=s.sensitivity;document.getElementById('sensVal').textContent=s.sensitivity+'%';document.querySelectorAll('.invert').forEach((x,i)=>x.checked=!!s.invert[i]);renderChannelSettings();renderChannelControls();settingsLoaded=true}document.getElementById('diag').textContent='Кадров SBUS: '+s.sbusFrames+' · failsafe: '+(s.sbusFailsafe?'ДА':'нет')+' · потеря кадра: '+(s.sbusFrameLost?'ДА':'нет')+' · PCA9685: '+(s.pca?'OK':'ОШИБКА')+' · LittleFS свободно: '+s.fsFree+' байт';document.getElementById('channels').textContent='SBUS raw CH1–CH8: '+s.channels.join(' / ');document.getElementById('outputs').textContent='PCA PWM1–PWM8: '+s.outputs.join(' / ')+' мкс · PWM16 питание: '+s.powerPwmUs+' мкс'}).catch(()=>{document.getElementById('wifiLamp').className='lamp warn'})}
-bindStick('throttle');bindStick('steer');syncControlEnabled();connectControlSocket();setInterval(sendManualSocket,20);document.addEventListener('visibilitychange',()=>{if(document.hidden&&source==='wifi'){disengageCruise();resetManualControls();sendManualSocket();}});setInterval(update,1000);setInterval(refreshNetworkStatus,3000);loadRecords();update();refreshNetworkStatus();
+bindStick('throttle');bindStick('steer');syncControlEnabled();connectControlSocket();setInterval(sendManualSocket,20);document.addEventListener('visibilitychange',()=>{if(document.hidden&&source==='wifi'){disengageCruise();resetManualControls();sendManualSocket();}});setInterval(update,1000);loadRecords();update();
 </script></body></html>
 )HTML";
 
@@ -505,8 +462,6 @@ void loadSettings() {
   pcaOscHz = constrain(prefs.getUInt("pcaOsc", 25000000), 20000000UL, 30000000UL);
   pcaPwmHz = prefs.getFloat("pcaPwmHz", PWM_DEFAULT_HZ);
   if (!isfinite(pcaPwmHz) || pcaPwmHz < 40.0f || pcaPwmHz > 100.0f) pcaPwmHz = PWM_DEFAULT_HZ;
-  routerSsid = prefs.getString("wifiSsid", "");
-  routerPassword = prefs.getString("wifiPass", "");
   mixEsp32 = prefs.getBool("mixEsp", false);
   deadzoneUs = constrain(prefs.getUShort("deadzone", 50), 0, 150);
   steeringSensitivity = constrain(prefs.getUShort("steer", 100), 25, 200);
@@ -930,10 +885,6 @@ void fillStatus(JsonDocument &doc) {
   doc["wsConnected"] = controlWs.connectedClients() > 0;
   doc["wifiMode"] = "AP+STA";
   doc["apIp"] = WiFi.softAPIP().toString();
-  doc["staConnected"] = WiFi.status() == WL_CONNECTED;
-  doc["staIp"] = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : "";
-  doc["staSsid"] = routerSsid;
-  doc["staStatus"] = (int)WiFi.status();
   JsonArray inv = doc["invert"].to<JsonArray>();
   for (uint8_t i = 0; i < 4; ++i) inv.add(invertChannel[i]);
   JsonArray channels = doc["channels"].to<JsonArray>();
@@ -946,42 +897,6 @@ void handleStatus() {
   JsonDocument doc;
   fillStatus(doc);
   server.send(200, "application/json", jsonResponse(doc));
-}
-
-void handleWifiConfig() {
-  JsonDocument doc;
-  if (!parseBody(doc)) return sendResult(false, "Некорректный JSON");
-
-  if (doc["disconnect"] | false) {
-    prefs.remove("wifiSsid");
-    prefs.remove("wifiPass");
-    routerSsid = "";
-    routerPassword = "";
-    WiFi.disconnect(false, true);
-    Serial.println("STA router disconnected; LittleRobot AP remains available.");
-    return sendResult(true);
-  }
-
-  String ssid = doc["ssid"] | "";
-  String password = doc["password"] | "";
-  ssid.trim();
-  if (!ssid.length()) return sendResult(false, "Укажи имя Wi-Fi сети роутера");
-  if (ssid.length() > 32) return sendResult(false, "Имя Wi-Fi сети слишком длинное");
-  if (password.length() > 63) return sendResult(false, "Пароль Wi-Fi слишком длинный");
-
-  routerSsid = ssid;
-  routerPassword = password;
-  prefs.putString("wifiSsid", routerSsid);
-  prefs.putString("wifiPass", routerPassword);
-
-  WiFi.mode(WIFI_AP_STA);
-  WiFi.setAutoReconnect(false);
-  WiFi.begin(routerSsid.c_str(), routerPassword.c_str());
-  lastStaReconnectMs = millis();
-
-  Serial.printf("Connecting STA to router SSID: %s; AP remains at %s\n",
-                routerSsid.c_str(), WiFi.softAPIP().toString().c_str());
-  sendResult(true);
 }
 
 void broadcastStatus() {
@@ -1258,7 +1173,6 @@ void handleDelete() {
 void setupWeb() {
   server.on("/", HTTP_GET, handleRoot);
   server.on("/api/status", HTTP_GET, handleStatus);
-  server.on("/api/wifi", HTTP_POST, handleWifiConfig);
   server.on("/api/records", HTTP_GET, handleRecords);
   server.on("/api/manual", HTTP_POST, handleManual);
   server.on("/api/cruise", HTTP_POST, handleCruise);
@@ -1310,7 +1224,7 @@ void setup() {
 
   SBusSerial.begin(100000, SERIAL_8E2, SBUS_RX_PIN, -1, SBUS_INVERTED);
 
-  WiFi.mode(WIFI_AP_STA);
+  WiFi.mode(WIFI_AP);
   WiFi.setSleep(false);
   // AP and STA share one radio. Disable implicit reconnects; reconnect STA
   // manually only when no phone is using the LittleRobot access point.
@@ -1322,26 +1236,19 @@ void setup() {
   if (!WiFi.softAP(AP_SSID, AP_PASSWORD, 6, false, 4)) {
     Serial.println("ERROR: LittleRobot access point failed to start");
   }
-  if (routerSsid.length()) {
-    WiFi.begin(routerSsid.c_str(), routerPassword.c_str());
-    lastStaReconnectMs = millis();
-  }
   setupWeb();
 
   lastControlTickMs = millis();
   Serial.println();
   Serial.println("LittleRobot started");
-  Serial.printf("STA router: %s | status: %d | IP: %s\n",
-                routerSsid.length() ? routerSsid.c_str() : "(not configured)",
-                (int)WiFi.status(),
-                WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "waiting");
   Serial.printf("AP: %s | IP: %s\n", AP_SSID, WiFi.softAPIP().toString().c_str());
   Serial.printf("PCA9685: %s (5V push-pull) | LittleFS: %s | SBUS UART hardware RX invert: %s (direct GPIO16)\n",
                 pcaReady ? "OK" : "NOT FOUND",
                 fsReady ? "OK" : "NOT MOUNTED",
                 SBUS_INVERTED ? "yes" : "no");
   Serial.println("SBUS CH1-CH8 -> PCA PWM1-PWM8; PCA PWM16 power starts LOW.");
-  Serial.println("Phone control: WebSocket ws://192.168.4.1:81/ | 50 Hz commands | 10 Hz telemetry | 300 ms failsafe.");
+  Serial.println("Wi-Fi AP only: LittleRobot | http://192.168.4.1 | WebSocket port 81.");
+  Serial.println("Phone control: 50 Hz commands | 10 Hz telemetry | 300 ms failsafe.");
 }
 
 void loop() {
@@ -1351,26 +1258,6 @@ void loop() {
   controlWs.loop();
 
   uint32_t now = millis();
-
-  // AP and STA share one ESP32 radio. Reconnecting STA while a phone is
-  // attached can move the AP to another channel and strand the connected phone.
-  const bool phoneConnectedToAp = WiFi.softAPgetStationNum() > 0;
-  if (routerSsid.length() && !phoneConnectedToAp &&
-      WiFi.status() != WL_CONNECTED && now - lastStaReconnectMs >= 30000) {
-    lastStaReconnectMs = now;
-    WiFi.reconnect();
-  }
-  wl_status_t staStatus = WiFi.status();
-  if (staStatus != lastLoggedStaStatus) {
-    lastLoggedStaStatus = staStatus;
-    if (staStatus == WL_CONNECTED) {
-      Serial.printf("STA connected: SSID=%s IP=%s\n",
-                    routerSsid.c_str(), WiFi.localIP().toString().c_str());
-    } else if (routerSsid.length()) {
-      Serial.printf("STA router connection status: %d; AP still available at %s\n",
-                    (int)staStatus, WiFi.softAPIP().toString().c_str());
-    }
-  }
 
   if (!controlFresh()) { stopStep(); stepNeedsNeutral = true; }
   if (pcaTestActive) {
