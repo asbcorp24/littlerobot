@@ -434,6 +434,18 @@ void setPowerEnabled(bool enabled) {
   // PWM16 is only a separate power-control output. Cruise is independent:
   // physical motor power may be enabled through an external/bypass switch.
   if (enabled == powerEnabled) return;
+  // While a route is playing, PWM16 is an independent power relay output.
+  // Toggling it must never overwrite the eight route PWM channels.
+  if (playing) {
+    if (!enabled) {
+      writePwmChannel(PWM_POWER, 0);
+      powerEnabled = false;
+    } else if (pcaReady) {
+      writePwmChannel(PWM_POWER, 2000);
+      powerEnabled = true;
+    }
+    return;
+  }
   if (!enabled) {
     powerEnabled = false;
     writePwmChannel(PWM_POWER, 0);
@@ -804,7 +816,7 @@ bool readNextPlaybackFrame() {
 }
 
 bool startPlayback(const String &fileName) {
-  if (!fsReady || !powerEnabled || playing || recording || !controlFresh()) return false;
+  if (!fsReady || playing || recording || !controlFresh()) return false;
   if (!inputsNeutral()) return false;
   String path = cleanRouteFile(fileName);
   if (!path.length() || !LittleFS.exists(path)) return false;
@@ -870,8 +882,9 @@ void playbackTick() {
   writeAllOutputs();
 
   if (!playbackHasFrame) {
+    // Route completion stops only the recorded PWM motion; PWM16 keeps its
+    // independently selected state.
     stopPlayback(true);
-    setPowerEnabled(false);
     return;
   }
 }
@@ -1134,11 +1147,11 @@ void handlePower() {
     if (!pcaReady) return sendResult(false, "PCA9685 не обнаружен");
     // The phone power button is independent of the selected source. Validate
     // the active drive source (RC or Wi-Fi), but ignore auxiliary channels.
-    if (!controlFresh()) return sendResult(false, controlSource == "rc" ? "Нет актуального сигнала SBUS" : "Нет связи с телефоном");
-    if (!driveInputsNeutral()) return sendResult(false, "Перед включением поставь левую и правую гусеницы в нейтраль");
-    if (playing) return sendResult(false, "Сначала останови воспроизведение");
+    if (!playing) {
+      if (!controlFresh()) return sendResult(false, controlSource == "rc" ? "Нет актуального сигнала SBUS" : "Нет связи с телефоном");
+      if (!driveInputsNeutral()) return sendResult(false, "Перед включением поставь левую и правую гусеницы в нейтраль");
+    }
   }
-  if (!enabled && playing) stopPlayback();
   setPowerEnabled(enabled);
   sendResult(true);
 }
@@ -1222,13 +1235,12 @@ void handlePlay() {
   JsonDocument doc;
   if (!parseBody(doc)) return sendResult(false, "Некорректный JSON");
   String file = doc["file"] | "";
-  if (!startPlayback(file)) return sendResult(false, "Не удалось запустить: проверь питание, нейтраль, связь и файл");
+  if (!startPlayback(file)) return sendResult(false, "Не удалось запустить: проверь нейтраль, связь и файл (PWM16 не требуется)");
   sendResult(true);
 }
 
 void handlePlayStop() {
   stopPlayback();
-  setPowerEnabled(false);
   sendResult(true);
 }
 
@@ -1237,7 +1249,7 @@ void handleDelete() {
   if (!parseBody(doc)) return sendResult(false, "Некорректный JSON");
   String path = cleanRouteFile(doc["file"] | "");
   if (!path.length() || !fsReady || !LittleFS.exists(path)) return sendResult(false, "Файл не найден");
-  if (playing && ("/" + currentRecordName) == path) { stopPlayback(); setPowerEnabled(false); }
+  if (playing && ("/" + currentRecordName) == path) stopPlayback();
   bool ok = LittleFS.remove(path);
   sendResult(ok, ok ? "" : "Не удалось удалить файл");
 }
