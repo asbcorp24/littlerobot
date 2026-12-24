@@ -217,7 +217,7 @@ details summary{cursor:pointer;font-weight:650} .dangerText{color:#fca5a5}
 <div class="card"><h2>Запись и воспроизведение</h2><div class="row"><input id="routeName" placeholder="Название маршрута" style="flex:1;min-width:0"><button class="danger" onclick="startRecord()">● REC</button></div>
 <div class="row" style="margin-top:9px"><span class="small" id="recState">Запись не ведётся</span><button onclick="stopRecord()">■ Завершить запись</button><button onclick="stopPlay()">Стоп PLAY</button></div>
 <div id="records" style="margin-top:8px"><div class="small">Загрузка записей…</div></div>
-<div class="small" style="margin-top:8px">PCA PWM0–PWM7 соответствуют SBUS CH1–CH8. PWM15 (шестнадцатый выход) управляет питанием. Записываются только восемь PWM-выходов с шагом 250 мс. Запись и воспроизведение запускаются кнопками веб-интерфейса.</div><div class="controlhint">Во время воспроизведения можно подруливать: правым джойстиком телефона или CH2 радиопульта. Записанный маршрут при этом не останавливается.</div></div>
+<div class="small" style="margin-top:8px">SBUS CH1–CH8 записываются на соответствующие выходы PCA9685 с частотой 4 кадра/с (каждые 250 мс), включая CH8 для PT01F. Запись доступна с радиопульта и телефона независимо от PWM16. Воспроизведение доступно при любом выбранном источнике управления; для безопасности требуется актуальная связь, включённое питание и нейтраль перед запуском.</div><div class="controlhint">Во время воспроизведения можно подруливать: правым джойстиком телефона или CH2 радиопульта. Записанный маршрут при этом не останавливается.</div></div>
 <div class="card"><details><summary>Настройки</summary><div style="margin-top:12px">
 <div class="settingsSection"><h3>Подключение к сети</h3>
 <div class="small">Точка доступа ESP32 работает постоянно: <b>LittleRobot</b> · <b>192.168.4.1</b>. Можно одновременно подключить ESP32 к домашнему роутеру и открывать страницу по IP роутера.</div>
@@ -718,7 +718,7 @@ void stopRecording() {
 }
 
 bool startRecording(const String &title) {
-  if (!fsReady || !powerEnabled || playing || recording || !controlFresh()) return false;
+  if (!fsReady || playing || recording || !controlFresh()) return false;
   String path = nextRouteFilename();
   if (!path.length()) return false;
   recordFile = LittleFS.open(path, FILE_WRITE);
@@ -1099,20 +1099,22 @@ void handleSource() {
   String requested = doc["source"] | "rc";
   if (requested != "rc" && requested != "wifi") return sendResult(false, "Неизвестный источник");
   if (requested != controlSource) {
-    if (recording) stopRecording();
+    // Keep recording through source changes; the next selected source supplies the next frames.
+    if (requested == "wifi") {
+      wifiCruiseActive = false;
+      wifiCruiseThrottle = 0.0f;
+      wifiThrottle = 0.0f;
+      wifiSteering = 0.0f;
+      for (uint8_t i = 0; i < 6; ++i) wifiChannelPulse[i] = 1500;
+      wifiCommandSeen = true;
+      lastWifiCommandMs = millis();
+    }
     if (playing) {
       // Playback keeps running when the operator changes between RC and Wi-Fi.
       // Start the new Wi-Fi control heartbeat in neutral; the next phone
       // joystick packet will take over steering immediately.
       wifiCruiseActive = false;
       wifiCruiseThrottle = 0.0f;
-      if (requested == "wifi") {
-        wifiThrottle = 0.0f;
-        wifiSteering = 0.0f;
-        for (uint8_t i = 0; i < 6; ++i) wifiChannelPulse[i] = 1500;
-        wifiCommandSeen = true;
-        lastWifiCommandMs = millis();
-      }
       controlSource = requested;
     } else {
       setPowerEnabled(false);
@@ -1134,12 +1136,9 @@ void handlePower() {
     // the active drive source (RC or Wi-Fi), but ignore auxiliary channels.
     if (!controlFresh()) return sendResult(false, controlSource == "rc" ? "Нет актуального сигнала SBUS" : "Нет связи с телефоном");
     if (!driveInputsNeutral()) return sendResult(false, "Перед включением поставь левую и правую гусеницы в нейтраль");
-    if (recording || playing) return sendResult(false, "Сначала останови запись или воспроизведение");
+    if (playing) return sendResult(false, "Сначала останови воспроизведение");
   }
-  if (!enabled) {
-    if (recording) stopRecording();
-    if (playing) stopPlayback();
-  }
+  if (!enabled && playing) stopPlayback();
   setPowerEnabled(enabled);
   sendResult(true);
 }
@@ -1209,7 +1208,7 @@ void handleRecordStart() {
   JsonDocument doc;
   if (!parseBody(doc)) return sendResult(false, "Некорректный JSON");
   String title = doc["title"] | "Route";
-  if (!startRecording(title)) return sendResult(false, "Для записи нужны включённое питание и актуальное управление");
+  if (!startRecording(title)) return sendResult(false, "Для записи нужны LittleFS и актуальный сигнал выбранного источника (SBUS или телефон); PWM16 не требуется");
   sendResult(true);
 }
 
@@ -1380,8 +1379,8 @@ void loop() {
     } else if (now - lastControlTickMs >= CONTROL_TICK_MS) {
       lastControlTickMs = now;
       calculateManualOutputs();
-      // Route recording remains available only while motor power is enabled.
-      if (powerEnabled) recordTick();
+      // Record all eight live PWM channels at 4 Hz, independently of PWM16.
+      recordTick();
     }
   }
 
