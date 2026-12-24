@@ -194,19 +194,12 @@ input[type=range]{width:100%;padding:0;accent-color:#60a5fa}.axis{margin:13px 0}
 .channelModeSettings{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}
 .channelModeRow{display:flex;align-items:center;justify-content:space-between;gap:6px;background:#111c2a;padding:8px;border-radius:8px}
 .channelModeRow select{padding:6px;font-size:12px;max-width:130px}
+.settingsSection{border:1px solid #334155;border-radius:10px;padding:12px;margin:10px 0}.settingsSection h3{font-size:15px;margin:0 0 8px}
 @media(max-width:380px){.channelGrid{grid-template-columns:1fr}.channelModeSettings{grid-template-columns:1fr}}.tabs button{flex:1}
 details summary{cursor:pointer;font-weight:650} .dangerText{color:#fca5a5}
 </style></head><body>
 <div class="top"><div><h1>LittleRobot</h1><div class="small">SBUS · PCA9685 · Wi-Fi</div></div><span class="pill"><i id="wifiLamp" class="lamp on"></i>Wi-Fi</span></div>
-<div class="card"><h2>Подключение к сети</h2>
-<div class="small">Точка доступа ESP32 работает постоянно: <b>LittleRobot</b> · <b>192.168.4.1</b>. Можно одновременно подключить ESP32 к домашнему роутеру и открывать страницу по IP роутера.</div>
-<label class="small" for="routerSsid" style="display:block;margin-top:10px">Имя сети роутера (SSID)</label>
-<input id="routerSsid" class="full" maxlength="32" placeholder="Например, Home Wi-Fi" autocomplete="off">
-<label class="small" for="routerPassword" style="display:block;margin-top:8px">Пароль роутера</label>
-<input id="routerPassword" class="full" type="password" maxlength="63" placeholder="Пароль Wi-Fi" autocomplete="new-password">
-<div class="grid" style="margin-top:9px"><button class="primary" onclick="saveRouterWifi()">Подключить к роутеру</button><button onclick="disconnectRouterWifi()">Отключить роутер</button></div>
-<div id="routerStatus" class="small" style="margin-top:9px">Проверка сетевого подключения…</div>
-</div>
+
 <div class="card"><div class="row"><b>Состояние</b><span id="mixBadge" class="pill">MIX TX</span></div>
 <div class="statusgrid" style="margin-top:10px"><div><span class="small">SBUS</span><br><b id="sbus">Нет сигнала</b></div><div><span class="small">Питание модулей</span><br><b id="power">ВЫКЛ</b></div><div><span class="small">Источник</span><br><b id="sourceLabel">Радиопульт</b></div><div><span class="small">Режим</span><br><b id="runMode">Ручное управление</b></div></div></div>
 <div class="card"><h2>Управление</h2>
@@ -226,6 +219,23 @@ details summary{cursor:pointer;font-weight:650} .dangerText{color:#fca5a5}
 <div id="records" style="margin-top:8px"><div class="small">Загрузка записей…</div></div>
 <div class="small" style="margin-top:8px">PCA PWM0–PWM7 соответствуют SBUS CH1–CH8. PWM15 (шестнадцатый выход) управляет питанием. Записываются только восемь PWM-выходов с шагом 250 мс. Запись и воспроизведение запускаются кнопками веб-интерфейса.</div><div class="controlhint">Во время воспроизведения можно подруливать: правым джойстиком телефона или CH2 радиопульта. Записанный маршрут при этом не останавливается.</div></div>
 <div class="card"><details><summary>Настройки</summary><div style="margin-top:12px">
+<div class="settingsSection"><h3>Подключение к сети</h3>
+<div class="small">Точка доступа ESP32 работает постоянно: <b>LittleRobot</b> · <b>192.168.4.1</b>. Можно одновременно подключить ESP32 к домашнему роутеру и открывать страницу по IP роутера.</div>
+<label class="small" for="routerSsid" style="display:block;margin-top:10px">Имя сети роутера (SSID)</label>
+<input id="routerSsid" class="full" maxlength="32" placeholder="Например, Home Wi-Fi" autocomplete="off">
+<label class="small" for="routerPassword" style="display:block;margin-top:8px">Пароль роутера</label>
+<input id="routerPassword" class="full" type="password" maxlength="63" placeholder="Пароль Wi-Fi" autocomplete="new-password">
+<div class="grid" style="margin-top:9px"><button class="primary" onclick="saveRouterWifi()">Подключить к роутеру</button><button onclick="disconnectRouterWifi()">Отключить роутер</button></div>
+<div id="routerStatus" class="small" style="margin-top:9px">Проверка сетевого подключения…</div></div>
+<div class="settingsSection"><h3>Частота и калибровка PCA9685</h3>
+<div class="small">Частота PWM и частота внутреннего генератора настраиваются независимо. Для теста физически отключите питание двигателей. Тест действует 30 секунд, STEP/DIR отключён.</div>
+<div class="row"><label>Частота PWM, Гц</label><input id="pcaFreq" type="number" min="40" max="100" step="0.01" value="71.43"></div>
+<div class="row"><button onclick="document.getElementById('pcaFreq').value='71.43'">71,43 Гц</button><button onclick="document.getElementById('pcaFreq').value='50'">50 Гц</button></div>
+<div class="row"><label>Генератор, МГц</label><input id="pcaOsc" type="number" min="20" max="30" step="0.01" value="25"></div>
+<div class="row"><label>Выход для теста</label><select id="pcaCh"></select></div>
+<div class="row"><button onclick="pcaCal(1000)">1000</button><button onclick="pcaCal(1500)">1500</button><button onclick="pcaCal(2000)">2000</button></div>
+<div class="row"><button onclick="pcaCal(1500,true)">Сохранить обе частоты</button><button onclick="pcaCal(1500,false,true)">Завершить тест</button></div>
+<div id="pcaCalInfo" class="small"></div></div>
 <div class="row"><label>Микширование радиопульта</label><select id="mix" onchange="saveSettings()"><option value="tx">MIX пульта</option><option value="esp">MIX ESP32</option></select></div>
 <div class="axis"><label><span>Нейтральная зона ходовых</span><b id="deadVal">50 мкс</b></label><input id="deadzone" type="range" min="0" max="150" step="5" value="50" oninput="deadVal.textContent=this.value+' мкс'" onchange="saveSettings()"></div>
 <div class="axis"><label><span>Чувствительность руля</span><b id="sensVal">100%</b></label><input id="sensitivity" type="range" min="25" max="200" step="5" value="100" oninput="sensVal.textContent=this.value+'%'" onchange="saveSettings()"></div>
@@ -234,7 +244,7 @@ details summary{cursor:pointer;font-weight:650} .dangerText{color:#fca5a5}
 <div id="channelModeSettings" class="channelModeSettings"></div>
 <button class="full primary" style="margin-top:10px" onclick="saveSettings()">Сохранить настройки</button>
 </div></details></div>
-<div class="card"><details><summary>Калибровка PCA9685</summary><div class="small">Физически отключите питание двигателей. Тест действует 30 секунд, STEP/DIR отключён. Частота относится ко всем 16 выходам.</div><div class="row"><label>Частота PWM, Гц</label><input id="pcaFreq" type="number" min="40" max="100" step="0.01" value="71.43"></div><div class="row"><button onclick="document.getElementById('pcaFreq').value='71.43'">71,43 Гц</button><button onclick="document.getElementById('pcaFreq').value='50'">50 Гц</button></div><div class="row"><label>Генератор, МГц</label><input id="pcaOsc" type="number" min="20" max="30" step="0.01" value="25"></div><div class="row"><label>Выход</label><select id="pcaCh"></select></div><div class="row"><button onclick="pcaCal(1000)">1000</button><button onclick="pcaCal(1500)">1500</button><button onclick="pcaCal(2000)">2000</button></div><div class="row"><button onclick="pcaCal(1500,true)">Сохранить обе частоты</button><button onclick="pcaCal(1500,false,true)">Завершить тест</button></div><div id="pcaCalInfo" class="small"></div></details></div><div class="card"><h2>Диагностика</h2><div class="small" id="diag">Ожидание данных…</div><div id="channels" class="small" style="margin-top:8px"></div><div id="outputs" class="small" style="margin-top:8px"></div></div>
+<div class="card"><h2>Диагностика</h2><div class="small" id="diag">Ожидание данных…</div><div id="channels" class="small" style="margin-top:8px"></div><div id="outputs" class="small" style="margin-top:8px"></div></div>
 <script>
 let cmd={throttle:0,steer:0,channels:[1500,1500,1500,1500,1500,1500]},source='rc',power=false,cruiseActive=false,cruiseThrottleCandidate=0,settingsLoaded=false,channelModes=[0,0,0,0,0,0];
 let controlSocket=null,wsConnected=false;
