@@ -97,6 +97,20 @@ bool sbusValid = false;
 bool sbusFailsafe = false;
 bool sbusFrameLost = false;
 bool wifiCommandSeen = false;
+portMUX_TYPE apEventMux = portMUX_INITIALIZER_UNLOCKED;
+bool apSessionChanged = false;
+bool apClientConnected = false;
+uint32_t apConnectCount = 0, apDisconnectCount = 0;
+int activeWsClient = -1;
+bool wifiNeedsNeutral = true;
+void onApEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
+  if(event != ARDUINO_EVENT_WIFI_AP_STACONNECTED && event != ARDUINO_EVENT_WIFI_AP_STADISCONNECTED && event != ARDUINO_EVENT_WIFI_AP_STOP) return;
+  portENTER_CRITICAL(&apEventMux);
+  apSessionChanged = true;
+  apClientConnected = event == ARDUINO_EVENT_WIFI_AP_STACONNECTED;
+  if(apClientConnected) ++apConnectCount; else ++apDisconnectCount;
+  portEXIT_CRITICAL(&apEventMux);
+}
 
 uint16_t sbusChannels[8] = {};
 uint8_t sbusFrame[25] = {};
@@ -956,6 +970,7 @@ void fillStatus(JsonDocument &doc) {
   doc["fbValid"]=fb.valid; doc["fbUs"]=fb.width; doc["fbHz"]=fb.valid?1000000.0f/fb.period:0;
   doc["leftCenter"]=pulseCenter[0]; doc["rightCenter"]=pulseCenter[1];
   doc["leftMin"]=pulseMin[0]; doc["rightMin"]=pulseMin[1]; doc["leftMax"]=pulseMax[0]; doc["rightMax"]=pulseMax[1];
+  doc["apClients"] = WiFi.softAPgetStationNum();
   doc["apIp"] = WiFi.softAPIP().toString();
   JsonArray inv = doc["invert"].to<JsonArray>();
   for (uint8_t i = 0; i < 4; ++i) inv.add(invertChannel[i]);
@@ -1028,6 +1043,11 @@ void handleRecords() {
 }
 
 void applyManualCommand(JsonDocument &doc) {
+  if(wifiNeedsNeutral){
+    float t=doc["throttle"] | 0.0f, s=doc["steer"] | 0.0f;
+    if(!isfinite(t)||!isfinite(s)||fabsf(t)>0.05f||fabsf(s)>0.05f) return;
+    wifiNeedsNeutral=false;
+  }
   if (doc["cancelCruise"] | false) {
     wifiCruiseActive = false;
     wifiCruiseThrottle = 0.0f;
@@ -1052,17 +1072,40 @@ void handleManual() {
   sendResult(true);
 }
 
+void resetWifiSession() {
+  wifiCommandSeen=false; wifiNeedsNeutral=true;
+  wifiThrottle=0; wifiSteering=0; wifiCruiseActive=false; wifiCruiseThrottle=0;
+  for(uint8_t i=0;i<6;++i) wifiChannelPulse[i]=1500;
+  if(controlSource=="wifi"){
+    if(recording) stopRecording();
+    if(playing) stopPlayback();
+    stopStep(); stepNeedsNeutral=true;
+    if(!pcaTestActive) setNeutralOutputs();
+  }
+}
+void serviceApEvents(){
+  portENTER_CRITICAL(&apEventMux);
+  bool changed=apSessionChanged, connected=apClientConnected;
+  uint32_t joins=apConnectCount, leaves=apDisconnectCount;
+  apSessionChanged=false;
+  portEXIT_CRITICAL(&apEventMux);
+  if(!changed) return;
+  resetWifiSession();
+  activeWsClient=-1;
+  controlWs.disconnect();
+  Serial.printf("WiFi AP: %s | clients=%u | joins=%lu leaves=%lu\n",connected?"CONNECTED":"DISCONNECTED",WiFi.softAPgetStationNum(),(unsigned long)joins,(unsigned long)leaves);
+}
 void webSocketEvent(uint8_t client, WStype_t type, uint8_t *payload, size_t length) {
-  (void)client;
-  if (type == WStype_DISCONNECTED) {
-    if (controlSource == "wifi") {
-      wifiCommandSeen = false;
-      wifiThrottle = 0.0f;
-      wifiSteering = 0.0f;
-    }
+  if(type==WStype_CONNECTED){
+    int old=activeWsClient; activeWsClient=client;
+    if(old>=0 && old!=client) controlWs.disconnect((uint8_t)old);
+    resetWifiSession(); return;
+  }
+  if(type==WStype_DISCONNECTED){
+    if(activeWsClient==client){activeWsClient=-1;resetWifiSession();}
     return;
   }
-  if (type != WStype_TEXT) return;
+  if(type != WStype_TEXT || activeWsClient!=client) return;
 
   JsonDocument doc;
   if (deserializeJson(doc, payload, length)) return;
@@ -1311,6 +1354,7 @@ void setupWeb() {
 
   controlWs.begin();
   controlWs.onEvent(webSocketEvent);
+  controlWs.enableHeartbeat(5000, 2000, 2);
 }
 
 void setup() {
@@ -1348,6 +1392,7 @@ void setup() {
 
   SBusSerial.begin(100000, SERIAL_8E2, SBUS_RX_PIN, -1, SBUS_INVERTED);
 
+  WiFi.onEvent(onApEvent);
   WiFi.mode(WIFI_AP);
   WiFi.setSleep(false);
   // AP and STA share one radio. Disable implicit reconnects; reconnect STA
@@ -1357,7 +1402,7 @@ void setup() {
   IPAddress apGateway(192, 168, 4, 1);
   IPAddress apMask(255, 255, 255, 0);
   WiFi.softAPConfig(apIp, apGateway, apMask);
-  if (!WiFi.softAP(AP_SSID, AP_PASSWORD, 6, false, 4)) {
+  if (!WiFi.softAP(AP_SSID, AP_PASSWORD, 6, false, 1)) {
     Serial.println("ERROR: LittleRobot access point failed to start");
   }
   setupWeb();
@@ -1376,6 +1421,7 @@ void setup() {
 }
 
 void loop() {
+  serviceApEvents();
   controlWs.loop(); // low-latency phone control is serviced before HTTP
   readSbus();
   server.handleClient();
